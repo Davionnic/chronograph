@@ -1,0 +1,248 @@
+"""Tests for DurableOrchestrator fan-out/fan-in waves, retries, DLQ, routing, and HITL gates."""
+
+from __future__ import annotations
+
+import json
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from chronograph.db.models import ApprovalRequest, DeadLetterItem, ExecutionEvent, StepExecution
+from chronograph.domain.enums import EventType, RunStatus, StepStatus
+from chronograph.engine.orchestrator import DurableOrchestrator
+
+
+async def test_fanout_fanin_parallel_execution_and_monotonic_events(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    run = await orchestrator.start_and_run(
+        db_session,
+        "research-fanout-synthesis",
+        {
+            "topic": "Event-Sourced Orchestrators",
+            "focus": "fault tolerance",
+            "segment": "enterprise-ai",
+        },
+    )
+    assert run.status == RunStatus.SUCCEEDED.value
+    assert run.executed_steps == 6
+    assert run.replayed_steps == 0
+
+    events = list(
+        (
+            await db_session.execute(
+                select(ExecutionEvent)
+                .where(ExecutionEvent.run_id == run.run_id)
+                .order_by(ExecutionEvent.seq.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    seqs = [e.seq for e in events]
+    assert seqs == list(range(1, len(events) + 1))
+    assert events[0].event_type == EventType.RUN_STARTED.value
+    assert events[-1].event_type == EventType.RUN_COMPLETED.value
+
+    # Verify wave_size == 3 on the parallel fan-out layer
+    fanout_starts = [
+        json.loads(e.payload_json)
+        for e in events
+        if e.event_type == EventType.STEP_STARTED.value
+        and e.node_id in {"literature_agent", "benchmark_collector", "market_signals_agent"}
+    ]
+    assert len(fanout_starts) == 3
+    assert all(p["wave_size"] == 3 for p in fanout_starts)
+
+
+async def test_router_branch_marks_unselected_downstream_skipped(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    run = await orchestrator.start_and_run(
+        db_session,
+        "pr-security-review",
+        {
+            "pr_number": 101,
+            "repository": "web/ui",
+            "files_changed": ["README.md"],
+            "dependencies_changed": [],
+            "diff_summary": "Minor typo fix.",
+            "has_tests": True,
+        },
+    )
+    assert run.status == RunStatus.SUCCEEDED.value
+    steps = {
+        s.node_id: s
+        for s in (
+            await db_session.execute(
+                select(StepExecution).where(StepExecution.run_id == run.run_id)
+            )
+        )
+        .scalars()
+        .all()
+    }
+    assert steps["auto_approve_merge"].status == StepStatus.SUCCEEDED.value
+    assert steps["security_lead_gate"].status == StepStatus.SKIPPED.value
+    assert steps["release_advisory"].status == StepStatus.SKIPPED.value
+
+
+async def test_transient_tool_failure_recovers_via_retries_and_backoff(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    run = await orchestrator.start_and_run(
+        db_session,
+        "incident-escalation-triage",
+        {
+            "alert_id": "ALT-501",
+            "service": "billing-api",
+            "region": "us-west-2",
+            "error_rate_pct": 2.0,
+            "customer_impact": False,
+            "fail_node": "log_correlator",
+            "fail_times": 2,
+        },
+    )
+    assert run.status == RunStatus.SUCCEEDED.value
+
+    step = (
+        await db_session.execute(
+            select(StepExecution).where(
+                StepExecution.run_id == run.run_id,
+                StepExecution.node_id == "log_correlator",
+            )
+        )
+    ).scalar_one()
+    assert step.attempt == 3
+    assert step.status == StepStatus.SUCCEEDED.value
+
+    retry_events = list(
+        (
+            await db_session.execute(
+                select(ExecutionEvent).where(
+                    ExecutionEvent.run_id == run.run_id,
+                    ExecutionEvent.event_type == EventType.STEP_RETRYING.value,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(retry_events) == 2
+
+
+async def test_retry_exhaustion_fails_run_and_captures_dead_letter_item(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    run = await orchestrator.start_and_run(
+        db_session,
+        "incident-escalation-triage",
+        {
+            "alert_id": "ALT-502",
+            "service": "payments-core",
+            "region": "us-east-1",
+            "error_rate_pct": 8.0,
+            "customer_impact": True,
+            "simulate_failure": True,
+            "fail_node": "log_correlator",
+        },
+    )
+    assert run.status == RunStatus.FAILED.value
+    assert run.error_message is not None and "log_correlator" in run.error_message
+
+    dlq_item = (
+        await db_session.execute(
+            select(DeadLetterItem).where(DeadLetterItem.run_id == run.run_id)
+        )
+    ).scalar_one()
+    assert dlq_item.node_id == "log_correlator"
+    assert dlq_item.attempts == 3  # 1 initial + 2 retries configured on log_correlator
+    assert dlq_item.resolved is False
+
+
+async def test_human_gate_pauses_and_resumes_on_approval(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    paused = await orchestrator.start_and_run(
+        db_session,
+        "release-approval-pipeline",
+        {
+            "release_version": "v3.1.0",
+            "environment": "prod-eu",
+            "commit_count": 18,
+            "canary_healthy": True,
+        },
+    )
+    assert paused.status == RunStatus.WAITING_APPROVAL.value
+
+    approval = (
+        await db_session.execute(
+            select(ApprovalRequest).where(ApprovalRequest.run_id == paused.run_id)
+        )
+    ).scalar_one()
+    assert approval.status == "pending"
+    assert approval.node_id == "prod_release_gate"
+
+    completed = await orchestrator.approve_run(
+        db_session,
+        paused.run_id,
+        reviewer="release-captain",
+        comment="Canary p99 looks solid.",
+    )
+    assert completed.status == RunStatus.SUCCEEDED.value
+    final_state = json.loads(completed.state_json)
+    assert final_state["approved_by"] == "release-captain"
+    assert "deploy_announce" in final_state
+
+
+async def test_human_gate_rejection_cancels_run(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    paused = await orchestrator.start_and_run(
+        db_session,
+        "release-approval-pipeline",
+        {
+            "release_version": "v3.2.0",
+            "environment": "prod-us",
+            "commit_count": 40,
+            "canary_healthy": False,
+        },
+    )
+    assert paused.status == RunStatus.WAITING_APPROVAL.value
+
+    cancelled = await orchestrator.reject_run(
+        db_session,
+        paused.run_id,
+        reviewer="sre-lead",
+        comment="Canary latency too high; aborting deploy.",
+    )
+    assert cancelled.status == RunStatus.CANCELLED.value
+
+    approval = (
+        await db_session.execute(
+            select(ApprovalRequest).where(ApprovalRequest.run_id == paused.run_id)
+        )
+    ).scalar_one()
+    assert approval.status == "rejected"
+    assert approval.reviewer == "sre-lead"
+
+
+async def test_double_approve_raises_validation_error(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    import pytest
+
+    from chronograph.domain.errors import DAGValidationError
+
+    paused = await orchestrator.start_and_run(
+        db_session,
+        "release-approval-pipeline",
+        {
+            "release_version": "v3.3.0",
+            "environment": "prod",
+            "commit_count": 5,
+            "canary_healthy": True,
+        },
+    )
+    await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead")
+    with pytest.raises(DAGValidationError, match="not waiting for approval"):
+        await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead")
