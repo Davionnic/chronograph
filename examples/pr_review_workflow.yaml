@@ -1,0 +1,85 @@
+slug: pr-security-review-example
+name: PR Security Review Example
+description: Example multi-agent fan-out/fan-in DAG with conditional router and human security gate.
+default_input:
+  pr_number: 701
+  repository: platform/edge-proxy
+  author: sam
+  files_changed:
+    - src/auth/session_token.py
+    - src/proxy/headers.py
+  dependencies_changed:
+    - pyjwt==2.9.0
+  diff_summary: Added token rotation with raw SQL session revocation check.
+  has_tests: true
+nodes:
+  - id: ingest_pr
+    label: Ingest PR Diff
+    node_type: transform
+    config:
+      expressions:
+        file_count: "len(state['files_changed'])"
+        dep_count: "len(get(state, 'dependencies_changed', []))"
+  - id: static_scan
+    label: Static Analyzer
+    node_type: http_tool
+    retry_policy:
+      max_retries: 2
+      base_backoff_ms: 25
+    config:
+      tool_name: static_security_scanner
+      simulated_latency_ms: 10
+  - id: llm_code_audit
+    label: LLM Code Auditor
+    node_type: llm_agent
+    config:
+      role: security_code_auditor
+      prompt: "Audit PR #{pr_number} in {repository} ({file_count} files)."
+      promote_keys: [risk_score, severity]
+  - id: risk_aggregator
+    label: Risk Aggregator
+    node_type: aggregator
+    config:
+      sources: [static_scan, llm_code_audit]
+      metric_key: composite_risk
+  - id: risk_router
+    label: Risk Router
+    node_type: router_branch
+  - id: auto_approve_merge
+    label: Auto-Approve Merge
+    node_type: transform
+    config:
+      set:
+        merge_decision: auto_approved
+  - id: security_lead_gate
+    label: Security Lead Gate
+    node_type: human_gate
+    config:
+      prompt: "Approve PR #{pr_number} (composite_risk={composite_risk}/100)?"
+  - id: release_advisory
+    label: Release Advisory
+    node_type: llm_agent
+    config:
+      role: release_advisory_writer
+      prompt: "Write sign-off advisory for PR #{pr_number}."
+edges:
+  - source: ingest_pr
+    target: static_scan
+  - source: ingest_pr
+    target: llm_code_audit
+  - source: static_scan
+    target: risk_aggregator
+  - source: llm_code_audit
+    target: risk_aggregator
+  - source: risk_aggregator
+    target: risk_router
+  - source: risk_router
+    target: auto_approve_merge
+    condition: "state['composite_risk'] < 52"
+    label: "risk < 52"
+  - source: risk_router
+    target: security_lead_gate
+    condition: "state['composite_risk'] >= 52"
+    label: "risk >= 52"
+  - source: security_lead_gate
+    target: release_advisory
