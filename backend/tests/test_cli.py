@@ -115,3 +115,47 @@ def test_cli_demo_end_to_end() -> None:
     assert "Phase 2: Approved Parent Run Checkpoints" in res.stdout
     assert "Phase 3: Time-Travel Fork" in res.stdout
     assert "YES (0ms)" in res.stdout
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def _stub_post(monkeypatch: pytest.MonkeyPatch, status: int, body: dict) -> None:
+    import httpx
+
+    def fake_post(url: str, json: dict, timeout: float) -> httpx.Response:
+        request = httpx.Request("POST", url)
+        return httpx.Response(status, json=body, request=request)
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+
+def test_cli_remote_run_reports_api_error_detail(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_post(monkeypatch, 404, {"detail": "Workflow 'missing' not found."})
+    result = runner.invoke(cli_app, ["run", "missing"])
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "API request failed (404)" in _plain(result.stdout)
+    assert "Workflow 'missing' not found." in _plain(result.stdout)
+
+
+def test_cli_remote_fork_reports_api_error_detail(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_post(monkeypatch, 422, {"detail": "Node 'nope' is not part of this run."})
+    result = runner.invoke(cli_app, ["fork", "run_1", "--from-node", "nope"])
+    assert result.exit_code == 1
+    assert "API request failed (422)" in _plain(result.stdout)
+    assert "not part of this run" in _plain(result.stdout)
+
+
+def test_cli_remote_run_reports_unreachable_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def fake_post(url: str, json: dict, timeout: float) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    result = runner.invoke(cli_app, ["run", "any-workflow"])
+    assert result.exit_code == 1
+    assert "Could not reach the ChronoGraph API" in _plain(result.stdout)
+    assert "--in-process" in _plain(result.stdout)

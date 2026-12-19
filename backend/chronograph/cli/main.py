@@ -30,6 +30,29 @@ app = typer.Typer(
 console = Console()
 
 
+def _post_api(url: str, payload: dict[str, Any], timeout: float) -> httpx.Response:
+    """POST to the ChronoGraph API, turning transport and HTTP errors into clean CLI exits."""
+    try:
+        resp = httpx.post(url, json=payload, timeout=timeout)
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        try:
+            detail = exc.response.json().get("detail", exc.response.text)
+        except ValueError:
+            detail = exc.response.text
+        console.print(
+            f"[bold red]API request failed ({exc.response.status_code}):[/bold red] {detail}"
+        )
+        raise typer.Exit(code=1) from exc
+    except httpx.RequestError as exc:
+        console.print(
+            f"[bold red]Could not reach the ChronoGraph API at {url}:[/bold red] {exc}. "
+            "Start it with 'chronograph serve' or use --in-process."
+        )
+        raise typer.Exit(code=1) from exc
+    return resp
+
+
 def _parse_json_arg(raw: str, option_name: str) -> dict[str, Any]:
     try:
         parsed = json.loads(raw)
@@ -246,23 +269,21 @@ def run(
     slug = workflow
     if wf_path.is_file():
         yaml_text = wf_path.read_text(encoding="utf-8")
-        resp = httpx.post(
+        resp = _post_api(
             f"{api_url.rstrip('/')}/api/v1/workflows",
-            json={"yaml_source": yaml_text},
+            {"yaml_source": yaml_text},
             timeout=30.0,
         )
-        resp.raise_for_status()
         wf_data = resp.json()
         slug = wf_data["slug"]
         if not payload:
             payload = wf_data.get("default_input", {})
 
-    run_resp = httpx.post(
+    run_resp = _post_api(
         f"{api_url.rstrip('/')}/api/v1/runs",
-        json={"workflow_slug": slug, "input_data": payload},
+        {"workflow_slug": slug, "input_data": payload},
         timeout=60.0,
     )
-    run_resp.raise_for_status()
     detail = run_resp.json()
     _render_steps_table(
         title=f"ChronoGraph Run ({detail['workflow_slug']})",
@@ -337,12 +358,11 @@ def fork(
         )
         return
 
-    resp = httpx.post(
+    resp = _post_api(
         f"{api_url.rstrip('/')}/api/v1/runs/{run_id}/fork",
-        json={"from_node_id": from_node, "state_patch": patch},
+        {"from_node_id": from_node, "state_patch": patch},
         timeout=60.0,
     )
-    resp.raise_for_status()
     detail = resp.json()
     _render_steps_table(
         title=f"Time-Travel Fork of {run_id} @ {from_node}",
