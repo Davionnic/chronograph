@@ -35,6 +35,19 @@ PADDING_X = 80.0
 PADDING_Y = 76.0
 
 
+def _parse_retry_value(value: Any, node_id: str, field: str, upper: int) -> int:
+    """Parse one retry_policy field, rejecting values the API response schema cannot serialize."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise DAGValidationError(
+            f"Node '{node_id}' retry_policy.{field} must be an integer, got {value!r}."
+        )
+    if not 0 <= value <= upper:
+        raise DAGValidationError(
+            f"Node '{node_id}' retry_policy.{field} must be between 0 and {upper}, got {value}."
+        )
+    return value
+
+
 def parse_workflow_yaml(yaml_text: str) -> WorkflowGraphSpec:
     """Parse a YAML workflow blueprint into a WorkflowGraphSpec."""
     if not yaml_text or not yaml_text.strip():
@@ -95,12 +108,12 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
         if raw_retry is not None:
             if not isinstance(raw_retry, dict):
                 raise DAGValidationError(f"Node '{node_id}' retry_policy must be a mapping.")
-            max_retries = int(raw_retry.get("max_retries", 3))
-            base_backoff_ms = int(raw_retry.get("base_backoff_ms", 40))
-            if max_retries < 0 or base_backoff_ms < 0:
-                raise DAGValidationError(
-                    f"Node '{node_id}' retry_policy values must be non-negative."
-                )
+            max_retries = _parse_retry_value(
+                raw_retry.get("max_retries", 3), node_id, "max_retries", 10
+            )
+            base_backoff_ms = _parse_retry_value(
+                raw_retry.get("base_backoff_ms", 40), node_id, "base_backoff_ms", 10_000
+            )
             retry_policy = RetryPolicy(
                 max_retries=max_retries,
                 base_backoff_ms=base_backoff_ms,
