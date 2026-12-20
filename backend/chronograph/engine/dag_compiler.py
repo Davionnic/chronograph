@@ -209,6 +209,7 @@ def compile_dag(spec_or_raw: WorkflowGraphSpec | dict[str, Any] | str) -> Compil
     in_degree: dict[str, int] = {n.id: 0 for n in spec.nodes}
     node_order_index: dict[str, int] = {n.id: i for i, n in enumerate(spec.nodes)}
 
+    seen_edges: set[tuple[str, str]] = set()
     for edge in spec.edges:
         if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
             raise DAGValidationError(
@@ -219,6 +220,10 @@ def compile_dag(spec_or_raw: WorkflowGraphSpec | dict[str, Any] | str) -> Compil
                 f"Self-loop cycle detected on node '{edge.source}'.",
                 cycle_nodes=[edge.source],
             )
+        pair = (edge.source, edge.target)
+        if pair in seen_edges:
+            raise DAGValidationError(f"Duplicate edge '{edge.source} -> {edge.target}'.")
+        seen_edges.add(pair)
         adjacency[edge.source].append(edge)
         predecessors[edge.target].append(edge)
         in_degree[edge.target] += 1

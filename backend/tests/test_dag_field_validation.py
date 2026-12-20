@@ -46,3 +46,21 @@ def test_allows_omitted_or_null_config_and_default_input() -> None:
     )
     assert compiled.spec.nodes[0].config == {}
     assert compiled.spec.default_input == {}
+
+
+def test_compile_dag_rejects_duplicate_edges_in_spec_object() -> None:
+    from chronograph.domain.enums import NodeType
+    from chronograph.domain.types import EdgeSpec, NodeSpec, WorkflowGraphSpec
+
+    spec = WorkflowGraphSpec(
+        nodes=[
+            NodeSpec(id="a", node_type=NodeType.TRANSFORM),
+            NodeSpec(id="b", node_type=NodeType.TRANSFORM),
+        ],
+        edges=[
+            EdgeSpec(source="a", target="b"),
+            EdgeSpec(source="a", target="b"),
+        ],
+    )
+    with pytest.raises(DAGValidationError, match="Duplicate edge 'a -> b'"):
+        compile_dag(spec)
