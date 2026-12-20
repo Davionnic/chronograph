@@ -53,6 +53,11 @@ async def validate_workflow(payload: WorkflowValidateRequest) -> WorkflowValidat
             valid=False,
             errors=["Provide either 'yaml_source' or 'graph' to validate."],
         )
+    if payload.yaml_source and payload.graph:
+        return WorkflowValidateResponse(
+            valid=False,
+            errors=["Provide only one of 'yaml_source' or 'graph', not both."],
+        )
     try:
         source = payload.yaml_source if payload.yaml_source else payload.graph
         assert source is not None
@@ -87,6 +92,11 @@ async def create_or_update_workflow(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Provide either 'yaml_source' or 'graph'.",
+        )
+    if payload.yaml_source and payload.graph:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide only one of 'yaml_source' or 'graph', not both.",
         )
     try:
         source = payload.yaml_source if payload.yaml_source else payload.graph
