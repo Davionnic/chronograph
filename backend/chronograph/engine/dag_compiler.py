@@ -81,7 +81,10 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
     for idx, item in enumerate(raw_nodes):
         if not isinstance(item, dict):
             raise DAGValidationError(f"Node entry at index {idx} must be an object.")
-        node_id = str(item.get("id", "")).strip()
+        raw_id = item.get("id")
+        if raw_id is None or isinstance(raw_id, bool):
+            raise DAGValidationError(f"Node at index {idx} is missing a non-empty 'id'.")
+        node_id = str(raw_id).strip()
         if not node_id:
             raise DAGValidationError(f"Node at index {idx} is missing a non-empty 'id'.")
         if node_id in seen_ids:
@@ -99,8 +102,12 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
                 f"Node '{node_id}' has unsupported node_type '{raw_type}'. Valid types: {valid}."
             ) from exc
 
-        config = item.get("config") or {}
-        if not isinstance(config, dict):
+        raw_config = item.get("config")
+        if raw_config is None:
+            config: dict[str, Any] = {}
+        elif isinstance(raw_config, dict):
+            config = raw_config
+        else:
             raise DAGValidationError(f"Node '{node_id}' config must be a mapping.")
 
         retry_policy: RetryPolicy | None = None
@@ -166,8 +173,12 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
             )
         )
 
-    default_input = raw.get("default_input") or {}
-    if not isinstance(default_input, dict):
+    raw_default_input = raw.get("default_input")
+    if raw_default_input is None:
+        default_input: dict[str, Any] = {}
+    elif isinstance(raw_default_input, dict):
+        default_input = raw_default_input
+    else:
         raise DAGValidationError("'default_input' must be an object if provided.")
 
     return WorkflowGraphSpec(
