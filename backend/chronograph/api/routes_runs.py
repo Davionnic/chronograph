@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from chronograph.api.deps import build_run_detail, get_orchestrator, serialize_run_summary
 from chronograph.db.models import WorkflowRun
 from chronograph.db.session import get_db_session
+from chronograph.domain.enums import RunStatus
 from chronograph.domain.errors import DAGValidationError
 from chronograph.engine.orchestrator import DurableOrchestrator
 from chronograph.schemas.run import (
@@ -25,7 +26,7 @@ router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
 @router.get("", response_model=list[RunSummaryRead])
 async def list_runs(
     workflow_slug: str | None = Query(default=None),
-    run_status: str | None = Query(default=None, alias="status"),
+    run_status: RunStatus | None = Query(default=None, alias="status"),
     limit: int = Query(default=100, ge=1, le=500),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[RunSummaryRead]:
@@ -33,8 +34,8 @@ async def list_runs(
     stmt = select(WorkflowRun).order_by(WorkflowRun.id.desc()).limit(limit)
     if workflow_slug:
         stmt = stmt.where(WorkflowRun.workflow_slug == workflow_slug)
-    if run_status:
-        stmt = stmt.where(WorkflowRun.status == run_status)
+    if run_status is not None:
+        stmt = stmt.where(WorkflowRun.status == run_status.value)
     rows = list((await session.execute(stmt)).scalars().all())
     return [serialize_run_summary(row) for row in rows]
 
