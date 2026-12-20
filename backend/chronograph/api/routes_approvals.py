@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,14 +28,17 @@ from chronograph.schemas.run import (
 router = APIRouter(prefix="/api/v1", tags=["approvals-and-dlq"])
 
 
+ApprovalStatus = Literal["pending", "approved", "rejected"]
+
+
 @router.get("/approvals", response_model=list[ApprovalRequestRead])
 async def list_approvals(
-    approval_status: str | None = Query(default=None, alias="status"),
+    approval_status: ApprovalStatus | None = Query(default=None, alias="status"),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ApprovalRequestRead]:
     """List Human-in-the-Loop approval requests ordered newest-first."""
     stmt = select(ApprovalRequest).order_by(ApprovalRequest.id.desc())
-    if approval_status:
+    if approval_status is not None:
         stmt = stmt.where(ApprovalRequest.status == approval_status)
     rows = list((await session.execute(stmt)).scalars().all())
     return [serialize_approval(row) for row in rows]
