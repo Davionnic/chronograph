@@ -48,18 +48,20 @@ async def list_workflows(
 @router.post("/validate", response_model=WorkflowValidateResponse)
 async def validate_workflow(payload: WorkflowValidateRequest) -> WorkflowValidateResponse:
     """Validate a YAML or JSON workflow DAG, detecting cycles and returning SVG layout preview."""
-    if not payload.yaml_source and not payload.graph:
+    has_yaml = payload.yaml_source is not None and bool(payload.yaml_source.strip())
+    has_graph = payload.graph is not None
+    if not has_yaml and not has_graph:
         return WorkflowValidateResponse(
             valid=False,
             errors=["Provide either 'yaml_source' or 'graph' to validate."],
         )
-    if payload.yaml_source and payload.graph:
+    if has_yaml and has_graph:
         return WorkflowValidateResponse(
             valid=False,
             errors=["Provide only one of 'yaml_source' or 'graph', not both."],
         )
     try:
-        source = payload.yaml_source if payload.yaml_source else payload.graph
+        source = payload.yaml_source if has_yaml else payload.graph
         assert source is not None
         compiled = compile_dag(source)
         return WorkflowValidateResponse(
@@ -88,18 +90,20 @@ async def create_or_update_workflow(
     session: AsyncSession = Depends(get_db_session),
 ) -> WorkflowDetailRead:
     """Compile and persist a new or updated DAG workflow definition."""
-    if not payload.yaml_source and not payload.graph:
+    has_yaml = payload.yaml_source is not None and bool(payload.yaml_source.strip())
+    has_graph = payload.graph is not None
+    if not has_yaml and not has_graph:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Provide either 'yaml_source' or 'graph'.",
         )
-    if payload.yaml_source and payload.graph:
+    if has_yaml and has_graph:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Provide only one of 'yaml_source' or 'graph', not both.",
         )
     try:
-        source = payload.yaml_source if payload.yaml_source else payload.graph
+        source = payload.yaml_source if has_yaml else payload.graph
         assert source is not None
         compiled = compile_dag(source)
     except (DAGCycleError, DAGValidationError) as exc:
