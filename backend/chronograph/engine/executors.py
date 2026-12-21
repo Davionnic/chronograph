@@ -186,8 +186,9 @@ class NodeExecutorRegistry:
                 if any(k in str(f).lower() for k in ("auth", "sql", "crypto", "secret", "rbac"))
             )
             scan_score = min(95, 15 + file_count * 6 + sensitive * 22)
-            if isinstance(state.get("scan_score_override"), (int, float)):
-                scan_score = int(state["scan_score_override"])
+            raw_scan = state.get("scan_score_override")
+            if isinstance(raw_scan, (int, float)) and not isinstance(raw_scan, bool):
+                scan_score = int(raw_scan)
             return {
                 "tool": tool_name,
                 "status_code": 200,
@@ -203,8 +204,9 @@ class NodeExecutorRegistry:
             deps = state.get("dependencies_changed", [])
             dep_count = len(deps) if isinstance(deps, list) else 0
             cve_risk = min(95, 10 + dep_count * 26)
-            if isinstance(state.get("cve_risk_override"), (int, float)):
-                cve_risk = int(state["cve_risk_override"])
+            raw_cve = state.get("cve_risk_override")
+            if isinstance(raw_cve, (int, float)) and not isinstance(raw_cve, bool):
+                cve_risk = int(raw_cve)
             return {
                 "tool": tool_name,
                 "status_code": 200,
@@ -369,8 +371,11 @@ class NodeExecutorRegistry:
                         "readiness_delta",
                         "score",
                     ):
-                        if isinstance(val.get(candidate), (int, float)):
-                            numeric_scores.append(float(val[candidate]))
+                        candidate_val = val.get(candidate)
+                        if isinstance(candidate_val, (int, float)) and not isinstance(
+                            candidate_val, bool
+                        ):
+                            numeric_scores.append(float(candidate_val))
                     if isinstance(val.get("summary"), str):
                         summaries.append(val["summary"])
 
@@ -385,8 +390,9 @@ class NodeExecutorRegistry:
 
         # Allow explicit state override during time-travel fork debugging.
         override_field = f"{metric_key}_override"
-        if isinstance(state.get(override_field), (int, float)):
-            composite = round(float(state[override_field]), 2)
+        raw_override = state.get(override_field)
+        if isinstance(raw_override, (int, float)) and not isinstance(raw_override, bool):
+            composite = round(float(raw_override), 2)
 
         output = {
             "sources_merged": list(merged_branches.keys()),
