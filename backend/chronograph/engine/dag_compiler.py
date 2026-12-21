@@ -141,8 +141,14 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
     for idx, item in enumerate(raw_edges):
         if not isinstance(item, dict):
             raise DAGValidationError(f"Edge entry at index {idx} must be an object.")
-        source = str(item.get("source") or item.get("from") or "").strip()
-        target = str(item.get("target") or item.get("to") or "").strip()
+        raw_source = item["source"] if "source" in item else item.get("from")
+        raw_target = item["target"] if "target" in item else item.get("to")
+        if raw_source is not None and not isinstance(raw_source, str):
+            raise DAGValidationError(f"Edge at index {idx} has non-string 'source'.")
+        if raw_target is not None and not isinstance(raw_target, str):
+            raise DAGValidationError(f"Edge at index {idx} has non-string 'target'.")
+        source = (raw_source or "").strip()
+        target = (raw_target or "").strip()
         if not source or not target:
             raise DAGValidationError(f"Edge at index {idx} must specify 'source' and 'target'.")
         if source not in seen_ids:
