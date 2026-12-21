@@ -74,4 +74,6 @@ async def retry_dlq_item(
         )
     except DAGValidationError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return await build_run_detail(session, recovered)

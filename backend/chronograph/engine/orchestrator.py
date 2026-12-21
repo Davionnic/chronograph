@@ -339,6 +339,8 @@ class DurableOrchestrator:
         item = (await session.execute(stmt)).scalar_one_or_none()
         if item is None:
             raise DAGValidationError(f"Dead-letter item {item_id} not found.")
+        if item.resolved:
+            raise RuntimeError(f"Dead-letter item {item_id} is already resolved.")
 
         # Default recovery clears simulated fault flags unless explicitly overridden by caller.
         effective_patch: dict[str, Any] = {"simulate_failure": False}
