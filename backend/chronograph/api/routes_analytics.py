@@ -124,20 +124,20 @@ async def stream_events(
 
     async def _generator() -> AsyncIterator[str]:
         yield f"event: connected\ndata: {json.dumps({'status': 'connected'})}\n\n"
-        sub = bus.subscribe_all()
+        queue = bus.subscribe_all_queue()
         try:
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    event = await asyncio.wait_for(sub.__anext__(), timeout=15.0)
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield f"event: execution\ndata: {json.dumps(event)}\n\n"
                 except TimeoutError:
                     yield ": heartbeat\n\n"
         except asyncio.CancelledError:
             return
         finally:
-            await sub.aclose()  # type: ignore[attr-defined]
+            bus.unsubscribe_all_queue(queue)
 
     return StreamingResponse(
         _generator(),

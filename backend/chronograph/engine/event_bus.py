@@ -28,27 +28,45 @@ class ExecutionEventBus:
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(event)
 
-    async def subscribe_run(self, run_id: str) -> AsyncIterator[dict[str, Any]]:
-        """Yield live events emitted for a specific run_id."""
+    def subscribe_run_queue(self, run_id: str) -> asyncio.Queue[dict[str, Any]]:
+        """Register and return a raw event queue for a specific run_id."""
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self._max_queue_size)
         self._run_subscribers[run_id].add(queue)
+        return queue
+
+    def unsubscribe_run_queue(self, run_id: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        """Detach a run subscriber queue and prune empty sets."""
+        self._run_subscribers[run_id].discard(queue)
+        if not self._run_subscribers[run_id]:
+            self._run_subscribers.pop(run_id, None)
+
+    def subscribe_all_queue(self) -> asyncio.Queue[dict[str, Any]]:
+        """Register and return a raw event queue across all active runs."""
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self._max_queue_size)
+        self._global_subscribers.add(queue)
+        return queue
+
+    def unsubscribe_all_queue(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        """Detach a global subscriber queue."""
+        self._global_subscribers.discard(queue)
+
+    async def subscribe_run(self, run_id: str) -> AsyncIterator[dict[str, Any]]:
+        """Yield live events emitted for a specific run_id."""
+        queue = self.subscribe_run_queue(run_id)
         try:
             while True:
                 yield await queue.get()
         finally:
-            self._run_subscribers[run_id].discard(queue)
-            if not self._run_subscribers[run_id]:
-                self._run_subscribers.pop(run_id, None)
+            self.unsubscribe_run_queue(run_id, queue)
 
     async def subscribe_all(self) -> AsyncIterator[dict[str, Any]]:
         """Yield live events across all active workflow runs."""
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self._max_queue_size)
-        self._global_subscribers.add(queue)
+        queue = self.subscribe_all_queue()
         try:
             while True:
                 yield await queue.get()
         finally:
-            self._global_subscribers.discard(queue)
+            self.unsubscribe_all_queue(queue)
 
 
 _event_bus = ExecutionEventBus()

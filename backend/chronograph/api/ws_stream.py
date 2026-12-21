@@ -63,15 +63,15 @@ async def run_events_websocket(websocket: WebSocket, run_id: str) -> None:
     )
 
     bus = get_event_bus()
-    sub = bus.subscribe_run(run_id)
+    queue = bus.subscribe_run_queue(run_id)
     try:
         while True:
             try:
-                event = await asyncio.wait_for(sub.__anext__(), timeout=20.0)
+                event = await asyncio.wait_for(queue.get(), timeout=20.0)
                 await websocket.send_json({"type": "event", "event": event})
             except TimeoutError:
                 await websocket.send_json({"type": "ping", "run_id": run_id})
     except WebSocketDisconnect:
         return
     finally:
-        await sub.aclose()  # type: ignore[attr-defined]
+        bus.unsubscribe_run_queue(run_id, queue)
