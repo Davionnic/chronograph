@@ -113,7 +113,7 @@ class DeterministicAgentEngine:
                 }
             )
 
-        if isinstance(override_risk, (int, float)):
+        if isinstance(override_risk, (int, float)) and not isinstance(override_risk, bool):
             score = int(override_risk)
 
         score = max(5, min(98, score))
@@ -181,8 +181,9 @@ class DeterministicAgentEngine:
         region = str(state.get("region", "us-east-1"))
         impact_bonus = 20 if state.get("customer_impact") else 5
         severity_score = int(min(99, max(15, error_rate * 8.5 + impact_bonus)))
-        if isinstance(state.get("severity_override"), (int, float)):
-            severity_score = int(state["severity_override"])
+        severity_override = state.get("severity_override")
+        if isinstance(severity_override, (int, float)) and not isinstance(severity_override, bool):
+            severity_score = int(severity_override)
         hypothesis = (
             f"Connection pool saturation in {service} ({region}) caused cascading 503 retries."
             if error_rate >= 5.0
