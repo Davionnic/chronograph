@@ -243,7 +243,16 @@ class DurableOrchestrator:
             if src_step.status in (StepStatus.SUCCEEDED.value, StepStatus.REPLAYED.value):
                 step_state_after = json.loads(src_step.state_after_json)
                 if isinstance(step_state_after, dict):
-                    reconstructed_state = deep_merge(reconstructed_state, step_state_after)
+                    step_input = json.loads(src_step.input_snapshot_json)
+                    if isinstance(step_input, dict):
+                        delta = {
+                            k: v
+                            for k, v in step_state_after.items()
+                            if k not in step_input or step_input[k] != v
+                        }
+                        reconstructed_state = deep_merge(reconstructed_state, delta)
+                    else:
+                        reconstructed_state = deep_merge(reconstructed_state, step_state_after)
                 replayed_nodes.append(node_id)
 
         patch = copy.deepcopy(state_patch or {})
@@ -570,7 +579,12 @@ class DurableOrchestrator:
                     paused_on_gate = True
                     continue
 
-                # Succeeded step: merge updates into shared workflow state.
+                # Succeeded step: store isolated per-step state snapshot before sibling wave merges.
+                step_state_after = (
+                    deep_merge(wave_snapshot, res.state_updates)
+                    if res.state_updates
+                    else wave_snapshot
+                )
                 if res.state_updates:
                     state = deep_merge(state, res.state_updates)
 
@@ -586,7 +600,7 @@ class DurableOrchestrator:
                         attempt=outcome.attempts,
                         input_snapshot_json=json.dumps(outcome.input_snapshot),
                         output_snapshot_json=json.dumps(res.output),
-                        state_after_json=json.dumps(state),
+                        state_after_json=json.dumps(step_state_after),
                         duration_ms=outcome.duration_ms,
                         replayed=False,
                         started_at=now,

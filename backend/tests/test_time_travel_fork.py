@@ -214,3 +214,83 @@ async def test_chained_time_travel_fork_preserves_lineage(
     assert gen2.parent_run_id == gen1.run_id
     assert gen2.replayed_steps == 5
     assert json.loads(gen2.state_json)["focus"] == "gen2-replay"
+
+
+async def test_fork_run_does_not_leak_non_ancestor_sibling_state(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    parent = await orchestrator.start_and_run(
+        db_session,
+        "research-fanout-synthesis",
+        {"topic": "Sibling Isolation", "focus": "fault tolerance", "segment": "enterprise"},
+    )
+    assert parent.status == RunStatus.SUCCEEDED.value
+
+    # Fork from evidence_aggregator; check that replayed sibling steps stay isolated in state_after_json
+    steps = {
+        s.node_id: s
+        for s in (
+            await db_session.execute(
+                select(StepExecution).where(StepExecution.run_id == parent.run_id)
+            )
+        )
+        .scalars()
+        .all()
+    }
+    lit_after = json.loads(steps["literature_agent"].state_after_json)
+    bench_after = json.loads(steps["benchmark_collector"].state_after_json)
+    market_after = json.loads(steps["market_signals_agent"].state_after_json)
+    assert "benchmark_collector" not in lit_after
+    assert "market_signals_agent" not in lit_after
+    assert "literature_agent" not in bench_after
+    assert "literature_agent" not in market_after
+
+    # Build a synthetic workflow with start -> [branch_a, branch_b], branch_a -> after_a
+    from chronograph.db.models import WorkflowDefinition
+
+    graph = {
+        "nodes": [
+            {"id": "start", "type": "transform", "config": {"set": {"started": True}}},
+            {"id": "branch_a", "type": "transform", "config": {"set": {"only_a": "yes"}}},
+            {"id": "branch_b", "type": "transform", "config": {"set": {"only_b": "secret"}}},
+            {"id": "after_a", "type": "transform", "config": {"set": {"done_a": True}}},
+        ],
+        "edges": [
+            {"source": "start", "target": "branch_a"},
+            {"source": "start", "target": "branch_b"},
+            {"source": "branch_a", "target": "after_a"},
+        ],
+    }
+    wf = WorkflowDefinition(
+        slug="sibling-isolation-test",
+        name="Sibling Isolation Test",
+        description="Test fork isolation between sibling branches",
+        graph_json=json.dumps(graph),
+    )
+    db_session.add(wf)
+    await db_session.commit()
+
+    src = await orchestrator.start_and_run(db_session, "sibling-isolation-test", {})
+    assert src.status == RunStatus.SUCCEEDED.value
+    src_state = json.loads(src.state_json)
+    assert src_state["only_a"] == "yes"
+    assert src_state["only_b"] == "secret"
+
+    child = await orchestrator.fork_run(
+        db_session, source_run_id=src.run_id, from_node_id="after_a"
+    )
+    assert child.status == RunStatus.SUCCEEDED.value
+    child_steps = {
+        s.node_id: s
+        for s in (
+            await db_session.execute(
+                select(StepExecution).where(StepExecution.run_id == child.run_id)
+            )
+        )
+        .scalars()
+        .all()
+    }
+    # after_a runs in the child's first wave using only reconstructed ancestor state (not branch_b).
+    after_a_input = json.loads(child_steps["after_a"].input_snapshot_json)
+    assert after_a_input["only_a"] == "yes"
+    assert "only_b" not in after_a_input
