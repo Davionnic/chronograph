@@ -246,3 +246,101 @@ async def test_double_approve_raises_validation_error(
     await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead")
     with pytest.raises(DAGValidationError, match="not waiting for approval"):
         await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead")
+
+
+async def test_parallel_human_gates_wait_for_all_approvals(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    from chronograph.db.models import WorkflowDefinition
+
+    graph = {
+        "nodes": [
+            {"id": "start", "type": "transform", "config": {"set": {"started": True}}},
+            {"id": "gate_a", "type": "human_gate", "config": {"prompt": "Approve A"}},
+            {"id": "gate_b", "type": "human_gate", "config": {"prompt": "Approve B"}},
+            {"id": "finish", "type": "transform", "config": {"set": {"finished": True}}},
+        ],
+        "edges": [
+            {"source": "start", "target": "gate_a"},
+            {"source": "start", "target": "gate_b"},
+            {"source": "gate_a", "target": "finish"},
+            {"source": "gate_b", "target": "finish"},
+        ],
+    }
+    db_session.add(
+        WorkflowDefinition(
+            slug="parallel-gates-test",
+            name="Parallel Gates Test",
+            description="Verify parallel HUMAN_GATE approval flow",
+            graph_json=json.dumps(graph),
+        )
+    )
+    await db_session.commit()
+
+    paused = await orchestrator.start_and_run(db_session, "parallel-gates-test", {})
+    assert paused.status == RunStatus.WAITING_APPROVAL.value
+
+    pending = list(
+        (
+            await db_session.execute(
+                select(ApprovalRequest).where(
+                    ApprovalRequest.run_id == paused.run_id,
+                    ApprovalRequest.status == "pending",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(pending) == 2
+
+    still_waiting = await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead-a")
+    assert still_waiting.status == RunStatus.WAITING_APPROVAL.value
+
+    finished = await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead-b")
+    assert finished.status == RunStatus.SUCCEEDED.value
+    assert json.loads(finished.state_json)["finished"] is True
+
+
+async def test_failed_sibling_wave_does_not_create_orphaned_approval(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    from chronograph.db.models import WorkflowDefinition
+
+    graph = {
+        "nodes": [
+            {"id": "start", "type": "transform", "config": {"set": {"started": True}}},
+            {"id": "gate_a", "type": "human_gate", "config": {"prompt": "Should not persist"}},
+            {"id": "boom", "type": "http_tool", "config": {"tool": "http_probe"}},
+        ],
+        "edges": [
+            {"source": "start", "target": "gate_a"},
+            {"source": "start", "target": "boom"},
+        ],
+    }
+    db_session.add(
+        WorkflowDefinition(
+            slug="gate-and-fail-test",
+            name="Gate and Fail Test",
+            description="Ensure failed sibling wave skips pending ApprovalRequest",
+            graph_json=json.dumps(graph),
+        )
+    )
+    await db_session.commit()
+
+    failed = await orchestrator.start_and_run(
+        db_session,
+        "gate-and-fail-test",
+        {"simulate_failure": True, "fail_node": "boom"},
+    )
+    assert failed.status == RunStatus.FAILED.value
+    approvals = list(
+        (
+            await db_session.execute(
+                select(ApprovalRequest).where(ApprovalRequest.run_id == failed.run_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert approvals == []

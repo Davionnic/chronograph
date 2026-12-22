@@ -397,6 +397,12 @@ class DurableOrchestrator:
 
         while True:
             # Mark unvisited nodes whose predecessors finished without activating them.
+            terminal_statuses = {
+                StepStatus.SUCCEEDED.value,
+                StepStatus.REPLAYED.value,
+                StepStatus.FAILED.value,
+                StepStatus.SKIPPED.value,
+            }
             skipped_any = False
             for node_id in compiled.topological_order:
                 if node_id in step_status:
@@ -404,7 +410,7 @@ class DurableOrchestrator:
                 pred_edges = compiled.predecessors.get(node_id, [])
                 if not pred_edges:
                     continue
-                if all(edge.source in step_status for edge in pred_edges):
+                if all(step_status.get(edge.source) in terminal_statuses for edge in pred_edges):
                     has_active_incoming = any(
                         (edge.source, node_id) in active_edges for edge in pred_edges
                     )
@@ -442,7 +448,7 @@ class DurableOrchestrator:
                 if not pred_edges:
                     ready_nodes.append(compiled.nodes_by_id[node_id])
                     continue
-                if all(edge.source in step_status for edge in pred_edges) and any(
+                if all(step_status.get(edge.source) in terminal_statuses for edge in pred_edges) and any(
                     (edge.source, node_id) in active_edges for edge in pred_edges
                 ):
                     ready_nodes.append(compiled.nodes_by_id[node_id])
@@ -476,6 +482,7 @@ class DurableOrchestrator:
 
             paused_on_gate = False
             failed_outcome: _WaveExecutionOutcome | None = None
+            pending_gate_outcomes: list[tuple[_WaveExecutionOutcome, str]] = []
 
             # Commit wave checkpoints deterministically in node order.
             for outcome in outcomes:
@@ -539,43 +546,8 @@ class DurableOrchestrator:
                 assert outcome.result is not None
                 res = outcome.result
                 if res.pause_for_approval:
-                    step_status[node.id] = StepStatus.WAITING_APPROVAL.value
-                    run.executed_steps += 1
-                    run.total_duration_ms += outcome.duration_ms
                     prompt = res.approval_prompt or f"Approval required at '{node.id}'."
-                    session.add(
-                        StepExecution(
-                            run_id=run.run_id,
-                            node_id=node.id,
-                            node_type=node.node_type.value,
-                            status=StepStatus.WAITING_APPROVAL.value,
-                            attempt=outcome.attempts,
-                            input_snapshot_json=json.dumps(outcome.input_snapshot),
-                            output_snapshot_json=json.dumps(res.output),
-                            state_after_json=json.dumps(state),
-                            duration_ms=outcome.duration_ms,
-                            replayed=False,
-                            started_at=now,
-                            finished_at=None,
-                        )
-                    )
-                    session.add(
-                        ApprovalRequest(
-                            run_id=run.run_id,
-                            workflow_slug=run.workflow_slug,
-                            node_id=node.id,
-                            prompt=prompt,
-                            state_preview_json=json.dumps(state),
-                            status="pending",
-                        )
-                    )
-                    await self._append_event(
-                        session,
-                        run_id=run.run_id,
-                        event_type=EventType.APPROVAL_REQUESTED,
-                        node_id=node.id,
-                        payload={"prompt": prompt},
-                    )
+                    pending_gate_outcomes.append((outcome, prompt))
                     paused_on_gate = True
                     continue
 
@@ -649,12 +621,59 @@ class DurableOrchestrator:
                 return run
 
             if paused_on_gate:
+                gate_now = utc_now()
+                for gate_outcome, prompt in pending_gate_outcomes:
+                    gate_node = gate_outcome.node
+                    assert gate_outcome.result is not None
+                    step_status[gate_node.id] = StepStatus.WAITING_APPROVAL.value
+                    run.executed_steps += 1
+                    run.total_duration_ms += gate_outcome.duration_ms
+                    session.add(
+                        StepExecution(
+                            run_id=run.run_id,
+                            node_id=gate_node.id,
+                            node_type=gate_node.node_type.value,
+                            status=StepStatus.WAITING_APPROVAL.value,
+                            attempt=gate_outcome.attempts,
+                            input_snapshot_json=json.dumps(gate_outcome.input_snapshot),
+                            output_snapshot_json=json.dumps(gate_outcome.result.output),
+                            state_after_json=json.dumps(state),
+                            duration_ms=gate_outcome.duration_ms,
+                            replayed=False,
+                            started_at=gate_now,
+                            finished_at=None,
+                        )
+                    )
+                    session.add(
+                        ApprovalRequest(
+                            run_id=run.run_id,
+                            workflow_slug=run.workflow_slug,
+                            node_id=gate_node.id,
+                            prompt=prompt,
+                            state_preview_json=json.dumps(state),
+                            status="pending",
+                        )
+                    )
+                    await self._append_event(
+                        session,
+                        run_id=run.run_id,
+                        event_type=EventType.APPROVAL_REQUESTED,
+                        node_id=gate_node.id,
+                        payload={"prompt": prompt},
+                    )
                 run.status = RunStatus.WAITING_APPROVAL.value
                 await session.commit()
                 await session.refresh(run)
                 return run
 
             await session.commit()
+
+        if any(st == StepStatus.WAITING_APPROVAL.value for st in step_status.values()):
+            run.status = RunStatus.WAITING_APPROVAL.value
+            run.state_json = json.dumps(state)
+            await session.commit()
+            await session.refresh(run)
+            return run
 
         # All reachable waves completed!
         run.status = RunStatus.SUCCEEDED.value
@@ -801,14 +820,16 @@ class DurableOrchestrator:
         return run
 
     async def _load_pending_approval(
-        self, session: AsyncSession, run_id: str
+        self, session: AsyncSession, run_id: str, node_id: str | None = None
     ) -> ApprovalRequest:
-        stmt = (
-            select(ApprovalRequest)
-            .where(ApprovalRequest.run_id == run_id, ApprovalRequest.status == "pending")
-            .order_by(ApprovalRequest.id.desc())
+        stmt = select(ApprovalRequest).where(
+            ApprovalRequest.run_id == run_id,
+            ApprovalRequest.status == "pending",
         )
-        approval = (await session.execute(stmt)).scalar_one_or_none()
+        if node_id is not None:
+            stmt = stmt.where(ApprovalRequest.node_id == node_id)
+        stmt = stmt.order_by(ApprovalRequest.id.asc())
+        approval = (await session.execute(stmt)).scalars().first()
         if approval is None:
             raise DAGValidationError(f"No pending approval request found for run '{run_id}'.")
         return approval
