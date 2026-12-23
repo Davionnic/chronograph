@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -139,9 +140,23 @@ class NodeExecutorRegistry:
         live_url = node.config.get("live_url")
         if isinstance(live_url, str) and live_url.startswith(("http://", "https://")):
             method = str(node.config.get("method", "GET")).upper()
+            template_parts = urlsplit(live_url)
+            resolved_url = render_template(live_url, state)
+            resolved_parts = urlsplit(resolved_url)
+            if (
+                resolved_parts.scheme not in {"http", "https"}
+                or not resolved_parts.netloc
+                or resolved_parts.scheme != template_parts.scheme
+                or resolved_parts.hostname != template_parts.hostname
+            ):
+                raise NodeExecutionError(
+                    f"Rendered live HTTP URL '{resolved_url}' failed host/scheme validation.",
+                    node_id=node.id,
+                    retryable=False,
+                )
             try:
                 async with httpx.AsyncClient(timeout=8.0) as client:
-                    resp = await client.request(method, render_template(live_url, state))
+                    resp = await client.request(method, resolved_url)
                     resp.raise_for_status()
                     ctype = resp.headers.get("content-type", "")
                     payload = (
@@ -151,9 +166,16 @@ class NodeExecutorRegistry:
                     )
                 output = {"tool": tool_name, "status_code": resp.status_code, "data": payload}
                 return NodeResult(output=output, state_updates={output_key: output})
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                raise NodeExecutionError(
+                    f"Live HTTP call to '{resolved_url}' returned HTTP {status}.",
+                    node_id=node.id,
+                    retryable=(status == 429 or status >= 500),
+                ) from exc
             except Exception as exc:
                 raise NodeExecutionError(
-                    f"Live HTTP call to '{live_url}' failed: {exc}",
+                    f"Live HTTP call to '{resolved_url}' failed: {exc}",
                     node_id=node.id,
                     retryable=True,
                 ) from exc
