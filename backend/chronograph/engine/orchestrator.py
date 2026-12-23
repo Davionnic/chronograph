@@ -177,17 +177,41 @@ class DurableOrchestrator:
                 f"Run '{run_id}' is in status '{run.status}', not waiting for approval."
             )
 
-        approval = await self._load_pending_approval(session, run_id)
+        stmt = (
+            select(ApprovalRequest)
+            .where(
+                ApprovalRequest.run_id == run_id,
+                ApprovalRequest.status == "pending",
+            )
+            .order_by(ApprovalRequest.id.asc())
+        )
+        pending = list((await session.execute(stmt)).scalars().all())
+        if not pending:
+            raise DAGValidationError(f"No pending approval request found for run '{run_id}'.")
+
+        now = utc_now()
+        approval = pending[0]
         approval.status = "rejected"
         approval.reviewer = reviewer
         approval.comment = comment
-        approval.resolved_at = utc_now()
+        approval.resolved_at = now
 
         step = await self._load_step(session, run_id, approval.node_id)
         if step is not None:
             step.status = StepStatus.FAILED.value
             step.error_message = f"Rejected by {reviewer}: {comment or 'no comment'}"
-            step.finished_at = utc_now()
+            step.finished_at = now
+
+        for sibling_approval in pending[1:]:
+            sibling_approval.status = "cancelled"
+            sibling_approval.reviewer = reviewer
+            sibling_approval.comment = f"Cancelled due to rejection at '{approval.node_id}'"
+            sibling_approval.resolved_at = now
+            sibling_step = await self._load_step(session, run_id, sibling_approval.node_id)
+            if sibling_step is not None:
+                sibling_step.status = StepStatus.SKIPPED.value
+                sibling_step.error_message = sibling_approval.comment
+                sibling_step.finished_at = now
 
         run.status = RunStatus.CANCELLED.value
         run.error_message = f"Approval rejected at '{approval.node_id}' by {reviewer}."

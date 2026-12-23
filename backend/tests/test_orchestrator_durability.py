@@ -248,6 +248,81 @@ async def test_double_approve_raises_validation_error(
         await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead")
 
 
+async def test_reject_run_cancels_sibling_pending_approvals_on_parallel_gates(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    from chronograph.db.models import WorkflowDefinition
+
+    graph = {
+        "nodes": [
+            {"id": "start", "type": "transform", "config": {"set": {"started": True}}},
+            {"id": "gate_a", "type": "human_gate", "config": {"prompt": "Approve A?"}},
+            {"id": "gate_b", "type": "human_gate", "config": {"prompt": "Approve B?"}},
+            {"id": "finish", "type": "transform", "config": {"set": {"done": True}}},
+        ],
+        "edges": [
+            {"source": "start", "target": "gate_a"},
+            {"source": "start", "target": "gate_b"},
+            {"source": "gate_a", "target": "finish"},
+            {"source": "gate_b", "target": "finish"},
+        ],
+    }
+    wf = WorkflowDefinition(
+        slug="parallel-reject-test",
+        name="Parallel Reject Test",
+        description="Two parallel human gates",
+        version=1,
+        graph_json=json.dumps(graph),
+    )
+    db_session.add(wf)
+    await db_session.commit()
+
+    paused = await orchestrator.start_and_run(db_session, wf.slug, {})
+    assert paused.status == RunStatus.WAITING_APPROVAL.value
+
+    approvals_before = list(
+        (
+            await db_session.execute(
+                select(ApprovalRequest).where(
+                    ApprovalRequest.run_id == paused.run_id,
+                    ApprovalRequest.status == "pending",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(approvals_before) == 2
+
+    cancelled = await orchestrator.reject_run(
+        db_session, paused.run_id, reviewer="sec-lead", comment="denied"
+    )
+    assert cancelled.status == RunStatus.CANCELLED.value
+
+    approvals_after = list(
+        (
+            await db_session.execute(
+                select(ApprovalRequest).where(ApprovalRequest.run_id == paused.run_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert all(a.status != "pending" for a in approvals_after)
+    assert {a.status for a in approvals_after} == {"rejected", "cancelled"}
+
+    steps_after = list(
+        (
+            await db_session.execute(
+                select(StepExecution).where(StepExecution.run_id == paused.run_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert all(s.status != StepStatus.WAITING_APPROVAL.value for s in steps_after)
+
+
 async def test_parallel_human_gates_wait_for_all_approvals(
     db_session: AsyncSession, orchestrator: DurableOrchestrator
 ) -> None:
