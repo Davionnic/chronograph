@@ -294,3 +294,57 @@ async def test_fork_run_does_not_leak_non_ancestor_sibling_state(
     after_a_input = json.loads(child_steps["after_a"].input_snapshot_json)
     assert after_a_input["only_a"] == "yes"
     assert "only_b" not in after_a_input
+
+
+async def test_fork_run_after_approved_gate_excludes_parallel_sibling_state(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    from chronograph.db.models import WorkflowDefinition
+
+    graph = {
+        "nodes": [
+            {"id": "start", "type": "transform", "config": {"set": {"root": True}}},
+            {"id": "gate", "type": "human_gate", "config": {"prompt": "Approve?"}},
+            {"id": "sibling", "type": "transform", "config": {"set": {"sibling_secret": "nope"}}},
+            {"id": "after_gate", "type": "transform", "config": {"set": {"finished": True}}},
+        ],
+        "edges": [
+            {"source": "start", "target": "gate"},
+            {"source": "start", "target": "sibling"},
+            {"source": "gate", "target": "after_gate"},
+        ],
+    }
+    wf = WorkflowDefinition(
+        slug="gate-sibling-isolation-test",
+        name="Gate Sibling Isolation Test",
+        description="Approved human gate must not absorb sibling outputs on fork",
+        graph_json=json.dumps(graph),
+    )
+    db_session.add(wf)
+    await db_session.commit()
+
+    paused = await orchestrator.start_and_run(db_session, wf.slug, {})
+    assert paused.status == RunStatus.WAITING_APPROVAL.value
+
+    src = await orchestrator.approve_run(
+        db_session, paused.run_id, reviewer="reviewer-a", comment="ok"
+    )
+    assert src.status == RunStatus.SUCCEEDED.value
+
+    child = await orchestrator.fork_run(
+        db_session, source_run_id=src.run_id, from_node_id="after_gate"
+    )
+    child_steps = {
+        s.node_id: s
+        for s in (
+            await db_session.execute(
+                select(StepExecution).where(StepExecution.run_id == child.run_id)
+            )
+        )
+        .scalars()
+        .all()
+    }
+    after_input = json.loads(child_steps["after_gate"].input_snapshot_json)
+    assert after_input["approved_by"] == "reviewer-a"
+    assert after_input["gate"]["decision"] == "approved"
+    assert "sibling_secret" not in after_input

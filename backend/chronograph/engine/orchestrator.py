@@ -116,23 +116,34 @@ class DurableOrchestrator:
         approval.comment = comment
         approval.resolved_at = utc_now()
 
-        state = json.loads(run.state_json)
-        if state_patch:
-            state = deep_merge(state, state_patch)
-        state["approved_by"] = reviewer
-        state["approval_comment"] = comment
-        state[approval.node_id] = {
+        gate_output = {
             "gate": approval.node_id,
             "decision": "approved",
             "reviewer": reviewer,
             "comment": comment,
         }
+        gate_updates: dict[str, Any] = {}
+        if state_patch:
+            gate_updates = deep_merge(gate_updates, state_patch)
+        gate_updates["approved_by"] = reviewer
+        gate_updates["approval_comment"] = comment
+        gate_updates[approval.node_id] = gate_output
+
+        state = deep_merge(json.loads(run.state_json), gate_updates)
 
         step = await self._load_step(session, run_id, approval.node_id)
         if step is not None:
+            # Record only the gate's own delta on top of its input snapshot so
+            # fork_run() never misattributes parallel sibling state to this gate.
+            gate_input = json.loads(step.input_snapshot_json) if step.input_snapshot_json else {}
+            gate_after = (
+                deep_merge(gate_input, gate_updates)
+                if isinstance(gate_input, dict)
+                else gate_updates
+            )
             step.status = StepStatus.SUCCEEDED.value
-            step.output_snapshot_json = json.dumps(state[approval.node_id])
-            step.state_after_json = json.dumps(state)
+            step.output_snapshot_json = json.dumps(gate_output)
+            step.state_after_json = json.dumps(gate_after)
             step.finished_at = utc_now()
 
         run.state_json = json.dumps(state)
