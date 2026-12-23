@@ -226,7 +226,7 @@ async def test_fork_run_does_not_leak_non_ancestor_sibling_state(
     )
     assert parent.status == RunStatus.SUCCEEDED.value
 
-    # Fork from evidence_aggregator; check that replayed sibling steps stay isolated in state_after_json
+    # Fork from evidence_aggregator; replayed sibling steps stay isolated in state_after_json
     steps = {
         s.node_id: s
         for s in (

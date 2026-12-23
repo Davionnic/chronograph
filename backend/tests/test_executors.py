@@ -33,29 +33,33 @@ async def test_exec_http_tool_retryability_matches_http_status(
     req = httpx.Request("GET", "https://api.example.com/status")
     resp = httpx.Response(status_code, request=req)
     registry = NodeExecutorRegistry()
-    with mock.patch.object(httpx.AsyncClient, "request", return_value=resp):
-        with pytest.raises(NodeExecutionError) as exc_info:
-            await registry.execute(
-                node=_http_node("https://api.example.com/status"),
-                state={},
-                outgoing_edges=[],
-                predecessor_ids=[],
-                attempt=1,
-            )
+    with (
+        mock.patch.object(httpx.AsyncClient, "request", return_value=resp),
+        pytest.raises(NodeExecutionError) as exc_info,
+    ):
+        await registry.execute(
+            node=_http_node("https://api.example.com/status"),
+            state={},
+            outgoing_edges=[],
+            predecessor_ids=[],
+            attempt=1,
+        )
     assert exc_info.value.retryable is expected_retryable
 
 
 @pytest.mark.asyncio
 async def test_exec_http_tool_rejects_rendered_host_override() -> None:
     registry = NodeExecutorRegistry()
-    with mock.patch.object(httpx.AsyncClient, "request") as request_mock:
-        with pytest.raises(NodeExecutionError, match="host/scheme validation") as exc_info:
-            await registry.execute(
-                node=_http_node("https://api.example.com{suffix}"),
-                state={"suffix": "@evil.invalid/hook"},
-                outgoing_edges=[],
-                predecessor_ids=[],
-                attempt=1,
-            )
+    with (
+        mock.patch.object(httpx.AsyncClient, "request") as request_mock,
+        pytest.raises(NodeExecutionError, match="host/scheme validation") as exc_info,
+    ):
+        await registry.execute(
+            node=_http_node("https://api.example.com{suffix}"),
+            state={"suffix": "@evil.invalid/hook"},
+            outgoing_edges=[],
+            predecessor_ids=[],
+            attempt=1,
+        )
     assert exc_info.value.retryable is False
     request_mock.assert_not_called()

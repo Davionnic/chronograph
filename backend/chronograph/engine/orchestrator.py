@@ -483,9 +483,13 @@ class DurableOrchestrator:
                 if not pred_edges:
                     ready_nodes.append(compiled.nodes_by_id[node_id])
                     continue
-                if all(step_status.get(edge.source) in terminal_statuses for edge in pred_edges) and any(
+                preds_terminal = all(
+                    step_status.get(edge.source) in terminal_statuses for edge in pred_edges
+                )
+                has_active_pred = any(
                     (edge.source, node_id) in active_edges for edge in pred_edges
-                ):
+                )
+                if preds_terminal and has_active_pred:
                     ready_nodes.append(compiled.nodes_by_id[node_id])
 
             if not ready_nodes:
