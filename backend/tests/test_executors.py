@@ -63,3 +63,23 @@ async def test_exec_http_tool_rejects_rendered_host_override() -> None:
         )
     assert exc_info.value.retryable is False
     request_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_exec_http_tool_log_simulator_handles_non_finite_error_rate() -> None:
+    registry = NodeExecutorRegistry()
+    node = NodeSpec(
+        id="logs",
+        node_type=NodeType.HTTP_TOOL,
+        label="Log Correlator",
+        config={"tool_name": "log_correlator", "simulated_latency_ms": 0},
+    )
+    for bad in (float("nan"), float("inf"), "not-a-number"):
+        res = await registry.execute(
+            node=node,
+            state={"error_rate_pct": bad},
+            outgoing_edges=[],
+            predecessor_ids=[],
+            attempt=1,
+        )
+        assert res.output["log_anomaly_score"] == 18

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -158,7 +159,7 @@ class NodeExecutorRegistry:
                 async with httpx.AsyncClient(timeout=8.0) as client:
                     resp = await client.request(method, resolved_url)
                     resp.raise_for_status()
-                    ctype = resp.headers.get("content-type", "")
+                    ctype = (resp.headers.get("content-type") or "").lower()
                     payload = (
                         resp.json()
                         if "application/json" in ctype
@@ -239,7 +240,13 @@ class NodeExecutorRegistry:
                 "summary": f"Checked {dep_count} dependency change(s); cve_risk={cve_risk}/100.",
             }
         if "log" in lower or "correlat" in lower:
-            error_rate = float(state.get("error_rate_pct", 2.0))
+            raw_error_rate = state.get("error_rate_pct", 2.0)
+            try:
+                error_rate = float(raw_error_rate)
+            except (TypeError, ValueError):
+                error_rate = 2.0
+            if not math.isfinite(error_rate):
+                error_rate = 2.0
             anomaly_score = int(min(98, max(12, error_rate * 9.0)))
             top_err = (
                 "UpstreamTimeoutError: pool exhausted"
