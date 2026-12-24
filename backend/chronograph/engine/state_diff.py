@@ -8,6 +8,21 @@ from typing import Any
 from chronograph.schemas.run import StateChangeRead, StateDiffRead
 
 
+def _json_equal(left: Any, right: Any) -> bool:
+    """Compare JSON values strictly so bools do not equal ints (e.g. True != 1)."""
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _json_equal(left[k], right[k]) for k in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return bool(left == right)
+
+
 def compute_state_diff(before: dict[str, Any], after: dict[str, Any]) -> StateDiffRead:
     """Compute top-level added, removed, and mutated keys between two checkpoint states."""
     added: dict[str, Any] = {}
@@ -22,7 +37,7 @@ def compute_state_diff(before: dict[str, Any], after: dict[str, Any]) -> StateDi
             added[key] = copy.deepcopy(after[key])
         elif in_before and not in_after:
             removed[key] = copy.deepcopy(before[key])
-        elif before[key] != after[key]:
+        elif not _json_equal(before[key], after[key]):
             changed[key] = StateChangeRead(
                 before=copy.deepcopy(before[key]),
                 after=copy.deepcopy(after[key]),
