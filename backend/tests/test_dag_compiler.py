@@ -129,3 +129,23 @@ def test_compile_dag_svg_layout_is_deterministic_and_layered() -> None:
     assert coords["branch_a"][1] < coords["branch_b"][1]
     assert layout_a.width > 800
     assert layout_a.height > 200
+
+
+def test_compile_dag_treats_null_optional_strings_as_empty() -> None:
+    compiled = compile_dag(
+        {
+            "slug": None,
+            "name": None,
+            "description": None,
+            "nodes": [
+                {"id": "a", "node_type": "transform", "label": None},
+                {"id": "b", "node_type": "aggregator"},
+            ],
+            "edges": [{"source": "a", "target": "b", "label": None}],
+        }
+    )
+    assert compiled.spec.slug == ""
+    assert compiled.spec.name == ""
+    assert compiled.spec.description == ""
+    assert compiled.spec.nodes[0].label == ""
+    assert compiled.spec.edges[0].label == ""

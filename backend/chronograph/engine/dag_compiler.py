@@ -35,6 +35,10 @@ PADDING_X = 80.0
 PADDING_Y = 76.0
 
 
+def _opt_str(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
 def _parse_retry_value(value: Any, node_id: str, field: str, upper: int) -> int:
     """Parse one retry_policy field, rejecting values the API response schema cannot serialize."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -130,7 +134,7 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
             NodeSpec(
                 id=node_id,
                 node_type=node_type,
-                label=str(item.get("label", "")).strip(),
+                label=_opt_str(item.get("label")),
                 config=dict(config),
                 retry_policy=retry_policy,
             )
@@ -175,7 +179,7 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
                 source=source,
                 target=target,
                 condition=condition,
-                label=str(item.get("label", "")).strip(),
+                label=_opt_str(item.get("label")),
             )
         )
 
@@ -190,9 +194,9 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
     return WorkflowGraphSpec(
         nodes=nodes,
         edges=edges,
-        slug=str(raw.get("slug", "")).strip(),
-        name=str(raw.get("name", "")).strip(),
-        description=str(raw.get("description", "")).strip(),
+        slug=_opt_str(raw.get("slug")),
+        name=_opt_str(raw.get("name")),
+        description=_opt_str(raw.get("description")),
         default_input=dict(default_input),
     )
 
