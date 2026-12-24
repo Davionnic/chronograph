@@ -75,3 +75,10 @@ def test_render_template_safely_interpolates_nested_state() -> None:
         {"pr_number": 42, "meta": {"author": "alex"}},
     )
     assert rendered == "PR #42 by alex ({missing_key})"
+
+
+def test_sandbox_in_and_not_in_handle_none_container() -> None:
+    ev = SafeExpressionEvaluator()
+    assert ev.evaluate("'x' in state['missing']", {}) is False
+    assert ev.evaluate("'x' not in state['missing']", {}) is True
+    assert ev.evaluate("'ok' in state['tags']", {"tags": ["ok", "done"]}) is True
