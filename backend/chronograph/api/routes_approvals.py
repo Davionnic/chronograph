@@ -28,7 +28,7 @@ from chronograph.schemas.run import (
 router = APIRouter(prefix="/api/v1", tags=["approvals-and-dlq"])
 
 
-ApprovalStatus = Literal["pending", "approved", "rejected"]
+ApprovalStatus = Literal["pending", "approved", "rejected", "cancelled"]
 
 
 @router.get("/approvals", response_model=list[ApprovalRequestRead])

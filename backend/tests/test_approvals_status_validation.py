@@ -13,7 +13,7 @@ async def test_list_approvals_rejects_unknown_status(api_client: AsyncClient) ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status_value", ["pending", "approved", "rejected"])
+@pytest.mark.parametrize("status_value", ["pending", "approved", "rejected", "cancelled"])
 async def test_list_approvals_accepts_valid_status(
     api_client: AsyncClient, status_value: str
 ) -> None:
