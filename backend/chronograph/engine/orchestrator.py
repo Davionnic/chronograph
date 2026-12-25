@@ -111,6 +111,9 @@ class DurableOrchestrator:
             )
 
         approval = await self._load_pending_approval(session, run_id)
+        wf = await self._load_workflow(session, run.workflow_slug)
+        compiled = self._compile_workflow(wf)
+
         approval.status = "approved"
         approval.reviewer = reviewer
         approval.comment = comment
@@ -168,9 +171,6 @@ class DurableOrchestrator:
             payload={"reviewer": reviewer, "resumed": True},
         )
         await session.commit()
-
-        wf = await self._load_workflow(session, run.workflow_slug)
-        compiled = self._compile_workflow(wf)
         return await self._drive_execution(session, run, compiled)
 
     async def reject_run(

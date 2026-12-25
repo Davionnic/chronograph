@@ -419,3 +419,55 @@ async def test_failed_sibling_wave_does_not_create_orphaned_approval(
         .all()
     )
     assert approvals == []
+
+
+async def test_approve_run_keeps_pending_when_workflow_cannot_compile(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    import pytest
+
+    from chronograph.db.models import WorkflowDefinition
+    from chronograph.domain.errors import DAGValidationError
+
+    paused = await orchestrator.start_and_run(
+        db_session,
+        "release-approval-pipeline",
+        {
+            "release_version": "v3.9.0",
+            "environment": "prod",
+            "commit_count": 3,
+            "canary_healthy": True,
+        },
+    )
+    assert paused.status == RunStatus.WAITING_APPROVAL.value
+
+    wf = (
+        await db_session.execute(
+            select(WorkflowDefinition).where(WorkflowDefinition.slug == "release-approval-pipeline")
+        )
+    ).scalar_one()
+    wf.graph_json = json.dumps(
+        {
+            "nodes": [
+                {"id": "a", "type": "transform"},
+                {"id": "b", "type": "transform"},
+            ],
+            "edges": [
+                {"source": "a", "target": "b"},
+                {"source": "b", "target": "a"},
+            ],
+        }
+    )
+    await db_session.commit()
+
+    with pytest.raises(DAGValidationError):
+        await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead")
+
+    await db_session.refresh(paused)
+    assert paused.status == RunStatus.WAITING_APPROVAL.value
+    approval = (
+        await db_session.execute(
+            select(ApprovalRequest).where(ApprovalRequest.run_id == paused.run_id)
+        )
+    ).scalar_one()
+    assert approval.status == "pending"
