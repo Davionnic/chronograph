@@ -220,7 +220,14 @@ def run(
                                 is_active=True,
                             )
                         )
-                        await session.commit()
+                    else:
+                        existing.name = compiled.spec.name or slug
+                        existing.description = compiled.spec.description
+                        existing.version += 1
+                        existing.graph_json = json.dumps(spec_to_graph_dict(compiled.spec))
+                        existing.yaml_source = yaml_text
+                        existing.is_active = True
+                    await session.commit()
                 else:
                     stmt = select(WorkflowDefinition).where(WorkflowDefinition.slug == slug)
                     wf_row = (await session.execute(stmt)).scalar_one_or_none()

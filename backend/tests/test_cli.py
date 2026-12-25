@@ -109,6 +109,47 @@ def test_cli_run_from_yaml_file_in_process(
     clear_settings_cache()
 
 
+def test_cli_run_from_yaml_updates_existing_slug_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "cli_yaml_update.db"
+    monkeypatch.setenv("CHRONOGRAPH_DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    clear_settings_cache()
+
+    wf_file = tmp_path / "editable.yaml"
+    wf_file.write_text(
+        """
+slug: editable-cli-wf
+name: Editable v1
+nodes:
+  - id: first_step
+    node_type: transform
+edges: []
+""",
+        encoding="utf-8",
+    )
+    res1 = runner.invoke(cli_app, ["run", str(wf_file), "--in-process"])
+    assert res1.exit_code == 0
+    assert "first_step" in res1.stdout
+
+    wf_file.write_text(
+        """
+slug: editable-cli-wf
+name: Editable v2
+nodes:
+  - id: second_step
+    node_type: transform
+edges: []
+""",
+        encoding="utf-8",
+    )
+    res2 = runner.invoke(cli_app, ["run", str(wf_file), "--in-process"])
+    assert res2.exit_code == 0
+    assert "second_step" in res2.stdout
+    assert "first_step" not in res2.stdout
+    clear_settings_cache()
+
+
 def test_cli_demo_end_to_end() -> None:
     res = runner.invoke(cli_app, ["demo"])
     assert res.exit_code == 0
