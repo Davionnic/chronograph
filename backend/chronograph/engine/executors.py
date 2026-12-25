@@ -210,7 +210,11 @@ class NodeExecutorRegistry:
             )
             scan_score = min(95, 15 + file_count * 6 + sensitive * 22)
             raw_scan = state.get("scan_score_override")
-            if isinstance(raw_scan, (int, float)) and not isinstance(raw_scan, bool):
+            if (
+                isinstance(raw_scan, (int, float))
+                and not isinstance(raw_scan, bool)
+                and math.isfinite(raw_scan)
+            ):
                 scan_score = int(raw_scan)
             return {
                 "tool": tool_name,
@@ -228,7 +232,11 @@ class NodeExecutorRegistry:
             dep_count = len(deps) if isinstance(deps, list) else 0
             cve_risk = min(95, 10 + dep_count * 26)
             raw_cve = state.get("cve_risk_override")
-            if isinstance(raw_cve, (int, float)) and not isinstance(raw_cve, bool):
+            if (
+                isinstance(raw_cve, (int, float))
+                and not isinstance(raw_cve, bool)
+                and math.isfinite(raw_cve)
+            ):
                 cve_risk = int(raw_cve)
             return {
                 "tool": tool_name,
@@ -420,7 +428,11 @@ class NodeExecutorRegistry:
         # Allow explicit state override during time-travel fork debugging.
         override_field = f"{metric_key}_override"
         raw_override = state.get(override_field)
-        if isinstance(raw_override, (int, float)) and not isinstance(raw_override, bool):
+        if (
+            isinstance(raw_override, (int, float))
+            and not isinstance(raw_override, bool)
+            and math.isfinite(raw_override)
+        ):
             composite = round(float(raw_override), 2)
 
         output = {

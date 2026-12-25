@@ -88,3 +88,55 @@ def test_root_cause_analysis_ignores_boolean_severity_override() -> None:
     assert with_true["severity_score"] == base["severity_score"]
     assert with_false["severity_score"] == base["severity_score"]
     assert with_num["severity_score"] == 82
+
+
+def test_deterministic_engine_handles_non_finite_error_rate_and_overrides() -> None:
+    engine = DeterministicAgentEngine()
+    base_audit = engine.synthesize(
+        node_id="llm_code_audit",
+        role="security auditor",
+        prompt="Audit diff",
+        state={"files_changed": ["README.md"], "has_tests": True},
+        config={},
+    )
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        res = engine.synthesize(
+            node_id="llm_code_audit",
+            role="security auditor",
+            prompt="Audit diff",
+            state={"files_changed": ["README.md"], "has_tests": True, "risk_override": bad},
+            config={},
+        )
+        assert res["risk_score"] == base_audit["risk_score"]
+
+    base_rca = engine.synthesize(
+        node_id="root_cause_agent",
+        role="incident analyst",
+        prompt="Analyze outage",
+        state={"service": "billing", "error_rate_pct": 2.5, "customer_impact": True},
+        config={},
+    )
+    for bad_rate in (float("nan"), float("inf"), "oops", None, True):
+        res = engine.synthesize(
+            node_id="root_cause_agent",
+            role="incident analyst",
+            prompt="Analyze outage",
+            state={"service": "billing", "error_rate_pct": bad_rate, "customer_impact": True},
+            config={},
+        )
+        assert res["severity_score"] == base_rca["severity_score"]
+
+    for bad_override in (float("nan"), float("inf")):
+        res = engine.synthesize(
+            node_id="root_cause_agent",
+            role="incident analyst",
+            prompt="Analyze outage",
+            state={
+                "service": "billing",
+                "error_rate_pct": 2.5,
+                "customer_impact": True,
+                "severity_override": bad_override,
+            },
+            config={},
+        )
+        assert res["severity_score"] == base_rca["severity_score"]

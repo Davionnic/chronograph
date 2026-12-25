@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from typing import Any
 
 import httpx
 
 from chronograph.config import Settings, get_settings
 from chronograph.engine.sandbox import render_template
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) else None
 
 
 class DeterministicAgentEngine:
@@ -113,8 +121,9 @@ class DeterministicAgentEngine:
                 }
             )
 
-        if isinstance(override_risk, (int, float)) and not isinstance(override_risk, bool):
-            score = int(override_risk)
+        override_num = _finite_number(override_risk)
+        if override_num is not None:
+            score = int(override_num)
 
         score = max(5, min(98, score))
         severity = (
@@ -177,12 +186,18 @@ class DeterministicAgentEngine:
         self, state: dict[str, Any], prompt: str, digest: str
     ) -> dict[str, Any]:
         service = str(state.get("service", "checkout-api"))
-        error_rate = float(state.get("error_rate_pct", 2.5))
+        raw_error_rate = state.get("error_rate_pct", 2.5)
+        try:
+            error_rate = float(raw_error_rate)
+        except (TypeError, ValueError):
+            error_rate = 2.5
+        if isinstance(raw_error_rate, bool) or not math.isfinite(error_rate):
+            error_rate = 2.5
         region = str(state.get("region", "us-east-1"))
         impact_bonus = 20 if state.get("customer_impact") else 5
         severity_score = int(min(99, max(15, error_rate * 8.5 + impact_bonus)))
-        severity_override = state.get("severity_override")
-        if isinstance(severity_override, (int, float)) and not isinstance(severity_override, bool):
+        severity_override = _finite_number(state.get("severity_override"))
+        if severity_override is not None:
             severity_score = int(severity_override)
         hypothesis = (
             f"Connection pool saturation in {service} ({region}) caused cascading 503 retries."

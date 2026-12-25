@@ -83,3 +83,57 @@ async def test_exec_http_tool_log_simulator_handles_non_finite_error_rate() -> N
             attempt=1,
         )
         assert res.output["log_anomaly_score"] == 18
+
+
+@pytest.mark.asyncio
+async def test_executors_ignore_non_finite_numeric_overrides() -> None:
+    registry = NodeExecutorRegistry()
+    scan_node = NodeSpec(
+        id="scan",
+        node_type=NodeType.HTTP_TOOL,
+        label="Static Scan",
+        config={"tool_name": "static_scan", "simulated_latency_ms": 0},
+    )
+    cve_node = NodeSpec(
+        id="cve",
+        node_type=NodeType.HTTP_TOOL,
+        label="CVE Check",
+        config={"tool_name": "cve_check", "simulated_latency_ms": 0},
+    )
+    agg_node = NodeSpec(
+        id="agg",
+        node_type=NodeType.AGGREGATOR,
+        label="Aggregate",
+        config={"metric_key": "composite_risk"},
+    )
+    base_scan = await registry.execute(
+        node=scan_node, state={}, outgoing_edges=[], predecessor_ids=[], attempt=1
+    )
+    base_cve = await registry.execute(
+        node=cve_node, state={}, outgoing_edges=[], predecessor_ids=[], attempt=1
+    )
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        res_scan = await registry.execute(
+            node=scan_node,
+            state={"scan_score_override": bad},
+            outgoing_edges=[],
+            predecessor_ids=[],
+            attempt=1,
+        )
+        assert res_scan.output["scan_score"] == base_scan.output["scan_score"]
+        res_cve = await registry.execute(
+            node=cve_node,
+            state={"cve_risk_override": bad},
+            outgoing_edges=[],
+            predecessor_ids=[],
+            attempt=1,
+        )
+        assert res_cve.output["cve_risk"] == base_cve.output["cve_risk"]
+        res_agg = await registry.execute(
+            node=agg_node,
+            state={"composite_risk_override": bad},
+            outgoing_edges=[],
+            predecessor_ids=[],
+            attempt=1,
+        )
+        assert res_agg.output["composite_risk"] == 0.0
