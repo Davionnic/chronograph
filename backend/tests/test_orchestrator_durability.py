@@ -419,6 +419,67 @@ async def test_failed_sibling_wave_does_not_create_orphaned_approval(
         .all()
     )
     assert approvals == []
+    gate_step = (
+        await db_session.execute(
+            select(StepExecution).where(
+                StepExecution.run_id == failed.run_id,
+                StepExecution.node_id == "gate_a",
+            )
+        )
+    ).scalar_one()
+    assert gate_step.status == StepStatus.SKIPPED.value
+
+
+async def test_downstream_failure_after_gate_approval_cancels_sibling_pending_gate(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    from chronograph.db.models import WorkflowDefinition
+
+    graph = {
+        "nodes": [
+            {"id": "start", "type": "transform", "config": {"set": {"started": True}}},
+            {"id": "gate_a", "type": "human_gate", "config": {"prompt": "Approve A"}},
+            {"id": "gate_b", "type": "human_gate", "config": {"prompt": "Approve B"}},
+            {"id": "boom", "type": "http_tool", "config": {"tool": "http_probe"}},
+        ],
+        "edges": [
+            {"source": "start", "target": "gate_a"},
+            {"source": "start", "target": "gate_b"},
+            {"source": "gate_a", "target": "boom"},
+        ],
+    }
+    db_session.add(
+        WorkflowDefinition(
+            slug="gate-sibling-fail-test",
+            name="Gate Sibling Fail Test",
+            description="Downstream failure cancels sibling pending approval",
+            graph_json=json.dumps(graph),
+        )
+    )
+    await db_session.commit()
+
+    paused = await orchestrator.start_and_run(
+        db_session,
+        "gate-sibling-fail-test",
+        {"simulate_failure": True, "fail_node": "boom"},
+    )
+    assert paused.status == RunStatus.WAITING_APPROVAL.value
+
+    failed = await orchestrator.approve_run(db_session, paused.run_id, reviewer="lead-a")
+    assert failed.status == RunStatus.FAILED.value
+    pending_after = list(
+        (
+            await db_session.execute(
+                select(ApprovalRequest).where(
+                    ApprovalRequest.run_id == failed.run_id,
+                    ApprovalRequest.status == "pending",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert pending_after == []
 
 
 async def test_approve_run_keeps_pending_when_workflow_cannot_compile(

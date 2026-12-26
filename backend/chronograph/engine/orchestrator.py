@@ -644,6 +644,48 @@ class DurableOrchestrator:
             run.state_json = json.dumps(state)
 
             if failed_outcome is not None:
+                for gate_outcome, _prompt in pending_gate_outcomes:
+                    gate_node = gate_outcome.node
+                    step_status[gate_node.id] = StepStatus.SKIPPED.value
+                    session.add(
+                        StepExecution(
+                            run_id=run.run_id,
+                            node_id=gate_node.id,
+                            node_type=gate_node.node_type.value,
+                            status=StepStatus.SKIPPED.value,
+                            attempt=gate_outcome.attempts,
+                            input_snapshot_json=json.dumps(gate_outcome.input_snapshot),
+                            output_snapshot_json="{}",
+                            state_after_json=json.dumps(state),
+                            duration_ms=gate_outcome.duration_ms,
+                            replayed=False,
+                            error_message=(
+                                f"Skipped due to sibling failure at '{failed_outcome.node.id}'."
+                            ),
+                            started_at=now,
+                            finished_at=now,
+                        )
+                    )
+                pending_stmt = select(ApprovalRequest).where(
+                    ApprovalRequest.run_id == run.run_id,
+                    ApprovalRequest.status == "pending",
+                )
+                for pending_approval in (await session.execute(pending_stmt)).scalars().all():
+                    pending_approval.status = "cancelled"
+                    pending_approval.reviewer = "system"
+                    pending_approval.comment = (
+                        f"Cancelled due to failure at '{failed_outcome.node.id}'."
+                    )
+                    pending_approval.resolved_at = now
+                    pending_step = await self._load_step(
+                        session, run.run_id, pending_approval.node_id
+                    )
+                    if pending_step is not None and (
+                        pending_step.status == StepStatus.WAITING_APPROVAL.value
+                    ):
+                        pending_step.status = StepStatus.SKIPPED.value
+                        pending_step.error_message = pending_approval.comment
+                        pending_step.finished_at = now
                 run.status = RunStatus.FAILED.value
                 run.error_message = (
                     f"Node '{failed_outcome.node.id}' failed: {failed_outcome.error}"
