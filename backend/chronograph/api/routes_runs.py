@@ -114,6 +114,7 @@ async def approve_run(
             run_id=run_id,
             reviewer=payload.reviewer,
             comment=payload.comment,
+            node_id=payload.node_id,
             state_patch=payload.state_patch,
         )
     except DAGValidationError as exc:
@@ -137,6 +138,7 @@ async def reject_run(
             run_id=run_id,
             reviewer=payload.reviewer,
             comment=payload.comment,
+            node_id=payload.node_id,
         )
     except DAGValidationError as exc:
         msg = str(exc)

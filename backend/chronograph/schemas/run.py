@@ -45,6 +45,7 @@ class ApprovalDecisionRequest(BaseModel):
 
     reviewer: str = Field(default="platform-reviewer", min_length=1, max_length=120)
     comment: str = Field(default="", max_length=1000)
+    node_id: str | None = Field(default=None, min_length=1, max_length=120)
     state_patch: dict[str, Any] = Field(default_factory=dict)
 
 

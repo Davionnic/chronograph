@@ -121,6 +121,7 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({
         updatedRun = await api.approveRun(item.run_id, {
           reviewer: form.reviewer.trim() || "ops-reviewer",
           comment: form.comment.trim() || "Approved via HITL Queue",
+          node_id: item.node_id,
           state_patch: parsedPatch,
         });
         setActionBanner({
@@ -134,6 +135,7 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({
         updatedRun = await api.rejectRun(item.run_id, {
           reviewer: form.reviewer.trim() || "ops-reviewer",
           comment: form.comment.trim() || "Rejected via HITL Queue",
+          node_id: item.node_id,
         });
         setActionBanner({
           tone: "rose",

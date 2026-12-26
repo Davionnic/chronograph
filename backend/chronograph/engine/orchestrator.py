@@ -101,6 +101,7 @@ class DurableOrchestrator:
         *,
         reviewer: str = "platform-reviewer",
         comment: str = "",
+        node_id: str | None = None,
         state_patch: dict[str, Any] | None = None,
     ) -> WorkflowRun:
         """Approve a paused HUMAN_GATE request and resume downstream DAG waves."""
@@ -110,7 +111,7 @@ class DurableOrchestrator:
                 f"Run '{run_id}' is in status '{run.status}', not waiting for approval."
             )
 
-        approval = await self._load_pending_approval(session, run_id)
+        approval = await self._load_pending_approval(session, run_id, node_id=node_id)
         wf = await self._load_workflow(session, run.workflow_slug)
         compiled = self._compile_workflow(wf)
 
@@ -180,6 +181,7 @@ class DurableOrchestrator:
         *,
         reviewer: str = "platform-reviewer",
         comment: str = "",
+        node_id: str | None = None,
     ) -> WorkflowRun:
         """Reject a pending HUMAN_GATE approval and cancel the workflow run."""
         run = await self._load_run(session, run_id)
@@ -200,8 +202,19 @@ class DurableOrchestrator:
         if not pending:
             raise DAGValidationError(f"No pending approval request found for run '{run_id}'.")
 
+        if node_id is not None:
+            matching = [row for row in pending if row.node_id == node_id]
+            if not matching:
+                raise DAGValidationError(
+                    f"No pending approval request found for run '{run_id}' at node '{node_id}'."
+                )
+            approval = matching[0]
+            siblings = [row for row in pending if row.id != approval.id]
+        else:
+            approval = pending[0]
+            siblings = pending[1:]
+
         now = utc_now()
-        approval = pending[0]
         approval.status = "rejected"
         approval.reviewer = reviewer
         approval.comment = comment
@@ -213,7 +226,7 @@ class DurableOrchestrator:
             step.error_message = f"Rejected by {reviewer}: {comment or 'no comment'}"
             step.finished_at = now
 
-        for sibling_approval in pending[1:]:
+        for sibling_approval in siblings:
             sibling_approval.status = "cancelled"
             sibling_approval.reviewer = reviewer
             sibling_approval.comment = f"Cancelled due to rejection at '{approval.node_id}'"
