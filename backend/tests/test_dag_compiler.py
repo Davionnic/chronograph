@@ -149,3 +149,51 @@ def test_compile_dag_treats_null_optional_strings_as_empty() -> None:
     assert compiled.spec.description == ""
     assert compiled.spec.nodes[0].label == ""
     assert compiled.spec.edges[0].label == ""
+
+
+def test_compile_dag_validates_sandbox_expressions() -> None:
+    bad_edge = {
+        "nodes": [
+            {"id": "a", "node_type": "router_branch"},
+            {"id": "b", "node_type": "transform"},
+        ],
+        "edges": [{"source": "a", "target": "b", "condition": "__import__('os').system('id')"}],
+    }
+    with pytest.raises(DAGValidationError, match="invalid condition"):
+        compile_dag(bad_edge)
+
+    non_str_edge = {
+        "nodes": [
+            {"id": "a", "node_type": "router_branch"},
+            {"id": "b", "node_type": "transform"},
+        ],
+        "edges": [{"source": "a", "target": "b", "condition": 123}],
+    }
+    with pytest.raises(DAGValidationError, match="must be a string"):
+        compile_dag(non_str_edge)
+
+    bad_transform = {
+        "nodes": [
+            {
+                "id": "t",
+                "node_type": "transform",
+                "config": {"expressions": {"x": "eval('1+1')"}},
+            }
+        ],
+        "edges": [],
+    }
+    with pytest.raises(DAGValidationError, match="invalid expression"):
+        compile_dag(bad_transform)
+
+    bad_agg = {
+        "nodes": [
+            {
+                "id": "agg",
+                "node_type": "aggregator",
+                "config": {"formula": "open('/etc/passwd')"},
+            }
+        ],
+        "edges": [],
+    }
+    with pytest.raises(DAGValidationError, match="invalid aggregator formula"):
+        compile_dag(bad_agg)

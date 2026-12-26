@@ -8,7 +8,7 @@ from typing import Any
 import yaml
 
 from chronograph.domain.enums import NodeType
-from chronograph.domain.errors import DAGCycleError, DAGValidationError
+from chronograph.domain.errors import DAGCycleError, DAGValidationError, SandboxViolationError
 from chronograph.domain.types import (
     CompiledDAG,
     EdgeSpec,
@@ -17,6 +17,7 @@ from chronograph.domain.types import (
     RetryPolicy,
     WorkflowGraphSpec,
 )
+from chronograph.engine.sandbox import SafeExpressionEvaluator
 from chronograph.schemas.workflow import (
     DAGLayoutRead,
     EdgeSpecRead,
@@ -170,7 +171,9 @@ def parse_workflow_dict(raw: dict[str, Any]) -> WorkflowGraphSpec:
         seen_edges.add(pair)
 
         raw_condition = item.get("condition")
-        condition = str(raw_condition).strip() if raw_condition is not None else None
+        if raw_condition is not None and not isinstance(raw_condition, str):
+            raise DAGValidationError(f"Edge '{source} -> {target}' condition must be a string.")
+        condition = raw_condition.strip() if isinstance(raw_condition, str) else None
         if condition == "":
             condition = None
 
@@ -219,8 +222,41 @@ def compile_dag(spec_or_raw: WorkflowGraphSpec | dict[str, Any] | str) -> Compil
     in_degree: dict[str, int] = {n.id: 0 for n in spec.nodes}
     node_order_index: dict[str, int] = {n.id: i for i, n in enumerate(spec.nodes)}
 
+    evaluator = SafeExpressionEvaluator()
+    for node in spec.nodes:
+        if node.node_type == NodeType.TRANSFORM:
+            exprs = node.config.get("expressions")
+            if isinstance(exprs, dict):
+                for key, expr in exprs.items():
+                    if not isinstance(expr, str):
+                        raise DAGValidationError(
+                            f"Node '{node.id}' expression '{key}' must be a string."
+                        )
+                    try:
+                        evaluator.validate(expr)
+                    except SandboxViolationError as exc:
+                        raise DAGValidationError(
+                            f"Node '{node.id}' has invalid expression '{key}': {exc}"
+                        ) from exc
+        elif node.node_type == NodeType.AGGREGATOR:
+            formula = node.config.get("formula")
+            if isinstance(formula, str) and formula.strip():
+                try:
+                    evaluator.validate(formula)
+                except SandboxViolationError as exc:
+                    raise DAGValidationError(
+                        f"Node '{node.id}' has invalid aggregator formula: {exc}"
+                    ) from exc
+
     seen_edges: set[tuple[str, str]] = set()
     for edge in spec.edges:
+        if edge.condition and edge.condition.lower() != "default":
+            try:
+                evaluator.validate(edge.condition)
+            except SandboxViolationError as exc:
+                raise DAGValidationError(
+                    f"Edge '{edge.source} -> {edge.target}' has invalid condition: {exc}"
+                ) from exc
         if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
             raise DAGValidationError(
                 f"Edge '{edge.source} -> {edge.target}' references an undefined node."
