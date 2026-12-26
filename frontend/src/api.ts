@@ -164,6 +164,7 @@ export const api = {
     payload: {
       reviewer: string;
       comment: string;
+      node_id?: string;
       state_patch?: Record<string, unknown>;
     }
   ): Promise<RunDetail> {
@@ -175,7 +176,7 @@ export const api = {
 
   rejectRun(
     runId: string,
-    payload: { reviewer: string; comment: string }
+    payload: { reviewer: string; comment: string; node_id?: string }
   ): Promise<RunDetail> {
     return request<RunDetail>(`/runs/${encodeURIComponent(runId)}/reject`, {
       method: "POST",

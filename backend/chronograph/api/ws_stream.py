@@ -71,10 +71,9 @@ async def run_events_websocket(websocket: WebSocket, run_id: str) -> None:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=20.0)
                 raw_seq = event.get("seq") if isinstance(event, dict) else None
-                is_valid_seq = isinstance(raw_seq, int) and not isinstance(raw_seq, bool)
-                if is_valid_seq and raw_seq <= last_seq:
-                    continue
-                if is_valid_seq:
+                if isinstance(raw_seq, int) and not isinstance(raw_seq, bool):
+                    if raw_seq <= last_seq:
+                        continue
                     last_seq = raw_seq
                 await websocket.send_json({"type": "event", "event": event})
             except TimeoutError:
