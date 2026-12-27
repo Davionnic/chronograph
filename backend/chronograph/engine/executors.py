@@ -409,8 +409,10 @@ class NodeExecutorRegistry:
                         "score",
                     ):
                         candidate_val = val.get(candidate)
-                        if isinstance(candidate_val, (int, float)) and not isinstance(
-                            candidate_val, bool
+                        if (
+                            isinstance(candidate_val, (int, float))
+                            and not isinstance(candidate_val, bool)
+                            and math.isfinite(candidate_val)
                         ):
                             numeric_scores.append(float(candidate_val))
                     if isinstance(val.get("summary"), str):
@@ -419,7 +421,17 @@ class NodeExecutorRegistry:
         # Optional safe expression override (e.g. weighted score formula)
         formula = node.config.get("formula")
         if isinstance(formula, str) and formula.strip():
-            composite = round(float(self._evaluator.evaluate(formula, state)), 2)
+            raw_formula = self._evaluator.evaluate(formula, state)
+            if (
+                not isinstance(raw_formula, (int, float))
+                or isinstance(raw_formula, bool)
+                or not math.isfinite(raw_formula)
+            ):
+                raise NodeExecutionError(
+                    "Aggregator formula must evaluate to a finite number.",
+                    retryable=False,
+                )
+            composite = round(float(raw_formula), 2)
         elif numeric_scores:
             composite = round(sum(numeric_scores) / len(numeric_scores), 2)
         else:

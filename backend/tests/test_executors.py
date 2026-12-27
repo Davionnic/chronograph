@@ -137,3 +137,42 @@ async def test_executors_ignore_non_finite_numeric_overrides() -> None:
             attempt=1,
         )
         assert res_agg.output["composite_risk"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_aggregator_skips_non_finite_scores_and_rejects_bad_formula() -> None:
+    registry = NodeExecutorRegistry()
+    agg_node = NodeSpec(
+        id="agg",
+        node_type=NodeType.AGGREGATOR,
+        label="Aggregate",
+        config={"metric_key": "composite_risk"},
+    )
+    res = await registry.execute(
+        node=agg_node,
+        state={
+            "a": {"score": float("nan")},
+            "b": {"score": float("inf")},
+            "c": {"score": 50},
+        },
+        outgoing_edges=[],
+        predecessor_ids=["a", "b", "c"],
+        attempt=1,
+    )
+    assert res.output["composite_risk"] == 50.0
+
+    formula_node = NodeSpec(
+        id="agg_f",
+        node_type=NodeType.AGGREGATOR,
+        label="Aggregate Formula",
+        config={"metric_key": "composite_risk", "formula": "state['val']"},
+    )
+    for bad in (float("nan"), float("inf"), True):
+        with pytest.raises(NodeExecutionError, match="finite number"):
+            await registry.execute(
+                node=formula_node,
+                state={"val": bad},
+                outgoing_edges=[],
+                predecessor_ids=[],
+                attempt=1,
+            )
