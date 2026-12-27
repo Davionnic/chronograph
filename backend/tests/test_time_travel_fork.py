@@ -120,6 +120,40 @@ async def test_time_travel_fork_mutates_downstream_llm_output_from_patched_state
     assert child_state["executive_brief"]["verdict"] == "strong_invest"
 
 
+async def test_time_travel_fork_preserves_bool_vs_int_state_changes(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    parent = await orchestrator.start_and_run(
+        db_session,
+        "research-fanout-synthesis",
+        {"topic": "Strict Diff", "focus": "types", "segment": "enterprise"},
+    )
+    steps = list(
+        (
+            await db_session.execute(
+                select(StepExecution).where(StepExecution.run_id == parent.run_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    parse_step = next(s for s in steps if s.node_id == "parse_topic")
+    before = json.loads(parse_step.input_snapshot_json)
+    after = json.loads(parse_step.state_after_json)
+    before["flag"] = 0
+    after["flag"] = False
+    parse_step.input_snapshot_json = json.dumps(before)
+    parse_step.state_after_json = json.dumps(after)
+    await db_session.commit()
+
+    child = await orchestrator.fork_run(
+        db_session,
+        source_run_id=parent.run_id,
+        from_node_id="executive_brief",
+    )
+    assert json.loads(child.state_json)["flag"] is False
+
+
 async def test_time_travel_fork_from_root_node_replays_zero_steps(
     db_session: AsyncSession, orchestrator: DurableOrchestrator
 ) -> None:

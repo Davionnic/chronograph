@@ -29,7 +29,7 @@ from chronograph.domain.types import CompiledDAG, NodeResult, NodeSpec
 from chronograph.engine.dag_compiler import compile_dag
 from chronograph.engine.event_bus import ExecutionEventBus, get_event_bus
 from chronograph.engine.executors import NodeExecutorRegistry
-from chronograph.engine.state_diff import deep_merge
+from chronograph.engine.state_diff import _json_equal, deep_merge
 
 
 @dataclass
@@ -296,7 +296,7 @@ class DurableOrchestrator:
                         delta = {
                             k: v
                             for k, v in step_state_after.items()
-                            if k not in step_input or step_input[k] != v
+                            if k not in step_input or not _json_equal(step_input[k], v)
                         }
                         reconstructed_state = deep_merge(reconstructed_state, delta)
                     else:
