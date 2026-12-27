@@ -83,7 +83,12 @@ _UNARY_OPS: dict[type[ast.unaryop], Callable[[Any], Any]] = {
 def _safe_in(left: Any, right: Any) -> bool:
     if right is None:
         return False
-    return bool(left in right)
+    if isinstance(right, str):
+        return str(left) in right
+    try:
+        return bool(left in right)
+    except TypeError:
+        return False
 
 
 _CMP_OPS: dict[type[ast.cmpop], Callable[[Any, Any], bool]] = {

@@ -82,3 +82,6 @@ def test_sandbox_in_and_not_in_handle_none_container() -> None:
     assert ev.evaluate("'x' in state['missing']", {}) is False
     assert ev.evaluate("'x' not in state['missing']", {}) is True
     assert ev.evaluate("'ok' in state['tags']", {"tags": ["ok", "done"]}) is True
+    assert ev.evaluate("1 in 42", {}) is False
+    assert ev.evaluate("1 not in 42", {}) is True
+    assert ev.evaluate("42 in '420'", {}) is True
