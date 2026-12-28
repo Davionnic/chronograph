@@ -64,3 +64,32 @@ def test_compile_dag_rejects_duplicate_edges_in_spec_object() -> None:
     )
     with pytest.raises(DAGValidationError, match="Duplicate edge 'a -> b'"):
         compile_dag(spec)
+
+
+def test_compile_dag_rejects_wrong_typed_expressions_and_formula() -> None:
+    with pytest.raises(DAGValidationError, match="'expressions' must be a mapping"):
+        compile_dag(
+            {
+                "nodes": [
+                    {
+                        "id": "t1",
+                        "node_type": "transform",
+                        "config": {"expressions": ["not-a-dict"]},
+                    }
+                ],
+                "edges": [],
+            }
+        )
+    with pytest.raises(DAGValidationError, match="'formula' must be a string"):
+        compile_dag(
+            {
+                "nodes": [
+                    {
+                        "id": "a1",
+                        "node_type": "aggregator",
+                        "config": {"formula": 123},
+                    }
+                ],
+                "edges": [],
+            }
+        )

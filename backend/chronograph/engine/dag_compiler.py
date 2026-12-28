@@ -226,6 +226,10 @@ def compile_dag(spec_or_raw: WorkflowGraphSpec | dict[str, Any] | str) -> Compil
     for node in spec.nodes:
         if node.node_type == NodeType.TRANSFORM:
             exprs = node.config.get("expressions")
+            if exprs is not None and not isinstance(exprs, dict):
+                raise DAGValidationError(
+                    f"Node '{node.id}' 'expressions' must be a mapping."
+                )
             if isinstance(exprs, dict):
                 for key, expr in exprs.items():
                     if not isinstance(expr, str):
@@ -240,6 +244,10 @@ def compile_dag(spec_or_raw: WorkflowGraphSpec | dict[str, Any] | str) -> Compil
                         ) from exc
         elif node.node_type == NodeType.AGGREGATOR:
             formula = node.config.get("formula")
+            if formula is not None and not isinstance(formula, str):
+                raise DAGValidationError(
+                    f"Node '{node.id}' aggregator 'formula' must be a string."
+                )
             if isinstance(formula, str) and formula.strip():
                 try:
                     evaluator.validate(formula)
