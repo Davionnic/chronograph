@@ -90,6 +90,29 @@ def test_root_cause_analysis_ignores_boolean_severity_override() -> None:
     assert with_num["severity_score"] == 82
 
 
+def test_executive_brief_and_generic_synthesis_handle_bad_numbers() -> None:
+    engine = DeterministicAgentEngine()
+    for bad in (None, "high", float("nan"), float("inf"), True):
+        brief = engine.synthesize(
+            node_id="executive_brief",
+            role="strategist",
+            prompt="Brief",
+            state={"composite_evidence_score": bad},
+            config={},
+        )
+        assert brief["composite_evidence_score"] == 85.0
+        assert brief["verdict"] == "strong_invest"
+
+        generic = engine.synthesize(
+            node_id="custom_node",
+            role="analyst",
+            prompt="Synthesize",
+            state={},
+            config={"default_score": bad},
+        )
+        assert generic["score"] == 72
+
+
 def test_deterministic_engine_handles_non_finite_error_rate_and_overrides() -> None:
     engine = DeterministicAgentEngine()
     base_audit = engine.synthesize(

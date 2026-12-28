@@ -284,13 +284,14 @@ class DeterministicAgentEngine:
     ) -> dict[str, Any]:
         topic = str(state.get("topic", "Durable Multi-Agent Workflows"))
         focus = str(state.get("focus", "fault tolerance"))
-        composite = state.get("composite_evidence_score", 85)
+        raw_composite = _finite_number(state.get("composite_evidence_score"))
+        composite = 85.0 if raw_composite is None else raw_composite
         return {
             "provider": "deterministic-local",
             "trace_hash": digest,
             "headline": f"Executive Strategy Brief: {topic} ({focus})",
             "composite_evidence_score": composite,
-            "verdict": "strong_invest" if float(composite) >= 80 else "monitor_pilot",
+            "verdict": "strong_invest" if composite >= 80 else "monitor_pilot",
             "summary": (
                 f"Synthesized literature, benchmarks, and market telemetry for '{topic}' "
                 f"(focus: {focus}, composite score {composite}/100)."
@@ -340,7 +341,8 @@ class DeterministicAgentEngine:
         digest: str,
         config: dict[str, Any],
     ) -> dict[str, Any]:
-        score = int(config.get("default_score", 72))
+        raw_score = _finite_number(config.get("default_score"))
+        score = 72 if raw_score is None else int(raw_score)
         return {
             "provider": "deterministic-local",
             "trace_hash": digest,
