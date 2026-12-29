@@ -17,6 +17,21 @@ from chronograph.engine.sandbox import SAFE_HELPERS, SafeExpressionEvaluator, re
 from chronograph.schemas.analytics import ExecutorInfoRead
 
 
+def _assert_finite_json(value: Any, node_id: str) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise NodeExecutionError(
+            "Transform expression produced a non-finite float value.",
+            node_id=node_id,
+            retryable=False,
+        )
+    if isinstance(value, dict):
+        for v in value.values():
+            _assert_finite_json(v, node_id)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _assert_finite_json(item, node_id)
+
+
 class NodeExecutorRegistry:
     """Dispatches DAG nodes to concrete async executors for every supported NodeType."""
 
@@ -93,6 +108,7 @@ class NodeExecutorRegistry:
         if isinstance(expressions, dict):
             for key, expr in expressions.items():
                 value = self._evaluator.evaluate(str(expr), working_state)
+                _assert_finite_json(value, node.id)
                 computed[str(key)] = value
                 working_state[str(key)] = value
 

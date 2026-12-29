@@ -176,3 +176,24 @@ async def test_aggregator_skips_non_finite_scores_and_rejects_bad_formula() -> N
                 predecessor_ids=[],
                 attempt=1,
             )
+
+
+@pytest.mark.asyncio
+async def test_transform_rejects_non_finite_float_outputs() -> None:
+    registry = NodeExecutorRegistry()
+    for expr in ("1e308 * 10", "float('nan')", "[1, float('inf')]"):
+        node = NodeSpec(
+            id="tx_bad",
+            node_type=NodeType.TRANSFORM,
+            label="Transform",
+            config={"expressions": {"bad": expr}},
+        )
+        with pytest.raises(NodeExecutionError, match="non-finite float") as exc_info:
+            await registry.execute(
+                node=node,
+                state={},
+                outgoing_edges=[],
+                predecessor_ids=[],
+                attempt=1,
+            )
+        assert exc_info.value.retryable is False
