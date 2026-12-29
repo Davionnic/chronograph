@@ -32,3 +32,20 @@ async def test_create_rejects_both_yaml_and_graph(api_client: AsyncClient) -> No
     )
     assert resp.status_code == 422
     assert "only one" in resp.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_create_with_whitespace_yaml_and_graph_generates_valid_yaml(
+    api_client: AsyncClient,
+) -> None:
+    from chronograph.engine.dag_compiler import compile_dag
+
+    resp = await api_client.post(
+        "/api/v1/workflows",
+        json={"slug": "ws-yaml-gen", "yaml_source": "   \n  ", "graph": SAMPLE_GRAPH},
+    )
+    assert resp.status_code == 201
+    yaml_text = resp.json()["yaml_source"]
+    assert yaml_text.strip() != ""
+    compiled = compile_dag(yaml_text)
+    assert [n.id for n in compiled.spec.nodes] == ["step1"]

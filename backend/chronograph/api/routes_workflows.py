@@ -125,7 +125,7 @@ async def create_or_update_workflow(
     graph_dict = spec_to_graph_dict(compiled.spec)
     yaml_source = (
         payload.yaml_source
-        if payload.yaml_source
+        if has_yaml and payload.yaml_source is not None
         else yaml.safe_dump(
             {
                 "slug": slug,
