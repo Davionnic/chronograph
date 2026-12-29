@@ -123,9 +123,9 @@ async def stream_events(
     """Global Server-Sent Events stream publishing live step and workflow lifecycle events."""
 
     async def _generator() -> AsyncIterator[str]:
-        yield f"event: connected\ndata: {json.dumps({'status': 'connected'})}\n\n"
         queue = bus.subscribe_all_queue()
         try:
+            yield f"event: connected\ndata: {json.dumps({'status': 'connected'})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break

@@ -86,3 +86,25 @@ def test_ws_stream_subscribes_before_snapshot_and_deduplicates_seq() -> None:
 
     assert [msg["type"] for msg in ws.sent] == ["snapshot", "event"]
     assert ws.sent[1]["event"] == {"seq": 2, "event_type": "live"}
+
+
+def test_global_sse_subscribes_before_yielding_connected() -> None:
+    from chronograph.api.routes_analytics import stream_events
+    from chronograph.engine.event_bus import ExecutionEventBus
+
+    class _FakeRequest:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    async def _run() -> None:
+        bus = ExecutionEventBus()
+        resp = await stream_events(_FakeRequest(), bus=bus)  # type: ignore[arg-type]
+        agen = resp.body_iterator
+        first = await anext(agen)
+        assert "event: connected" in first
+        await bus.publish({"run_id": "run-sse", "event_type": "run_started", "seq": 1})
+        second = await anext(agen)
+        assert "run-sse" in second
+        await agen.aclose()
+
+    asyncio.run(_run())
