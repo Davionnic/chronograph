@@ -221,3 +221,35 @@ async def test_transform_rejects_non_finite_float_in_set_config() -> None:
             attempt=1,
         )
     assert exc_info.value.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_exec_http_tool_handles_null_and_rejects_invalid_fault_config() -> None:
+    registry = NodeExecutorRegistry()
+    node_null = NodeSpec(
+        id="tool_null",
+        node_type=NodeType.HTTP_TOOL,
+        label="Tool",
+        config={"tool_name": "generic_probe", "simulated_latency_ms": None, "fail_times": None},
+    )
+    res = await registry.execute(
+        node=node_null,
+        state={"fail_times": None},
+        outgoing_edges=[],
+        predecessor_ids=[],
+        attempt=1,
+    )
+    assert res.output["status_code"] == 200
+
+    for bad in (True, "bad", -1, 1.5):
+        bad_node = NodeSpec(
+            id="tool_bad",
+            node_type=NodeType.HTTP_TOOL,
+            label="Tool",
+            config={"tool_name": "generic_probe", "simulated_latency_ms": 0, "fail_times": bad},
+        )
+        with pytest.raises(NodeExecutionError, match="fail_times") as exc_info:
+            await registry.execute(
+                node=bad_node, state={}, outgoing_edges=[], predecessor_ids=[], attempt=1
+            )
+        assert exc_info.value.retryable is False

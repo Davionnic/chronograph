@@ -32,6 +32,36 @@ def _assert_finite_json(value: Any, node_id: str) -> None:
             _assert_finite_json(item, node_id)
 
 
+def _parse_non_negative_int(
+    value: Any, *, default: int, field_name: str, node_id: str
+) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise NodeExecutionError(
+            f"Invalid '{field_name}' value: boolean is not allowed.",
+            node_id=node_id,
+            retryable=False,
+        )
+    try:
+        if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+            raise ValueError("must be a finite integer")
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NodeExecutionError(
+            f"Invalid '{field_name}' value: expected a non-negative integer.",
+            node_id=node_id,
+            retryable=False,
+        ) from exc
+    if parsed < 0:
+        raise NodeExecutionError(
+            f"Invalid '{field_name}' value: must be >= 0.",
+            node_id=node_id,
+            retryable=False,
+        )
+    return parsed
+
+
 class NodeExecutorRegistry:
     """Dispatches DAG nodes to concrete async executors for every supported NodeType."""
 
@@ -122,15 +152,32 @@ class NodeExecutorRegistry:
     ) -> NodeResult:
         tool_name = str(node.config.get("tool_name", node.id))
         output_key = str(node.config.get("output_key", node.id))
-        latency_ms = int(node.config.get("simulated_latency_ms", 12))
+        latency_ms = _parse_non_negative_int(
+            node.config.get("simulated_latency_ms", 12),
+            default=12,
+            field_name="simulated_latency_ms",
+            node_id=node.id,
+        )
         if latency_ms > 0:
             await asyncio.sleep(min(latency_ms, 250) / 1000.0)
 
         # Controlled chaos fault injection for testing retries, backoff, and Dead-Letter Queue.
-        fail_times_cfg = int(node.config.get("fail_times", 0))
+        fail_times_cfg = _parse_non_negative_int(
+            node.config.get("fail_times", 0),
+            default=0,
+            field_name="fail_times",
+            node_id=node.id,
+        )
         state_fail_node = state.get("fail_node")
         state_fail_times = (
-            int(state.get("fail_times", 0)) if state_fail_node in (None, node.id) else 0
+            _parse_non_negative_int(
+                state.get("fail_times", 0),
+                default=0,
+                field_name="fail_times",
+                node_id=node.id,
+            )
+            if state_fail_node in (None, node.id)
+            else 0
         )
         effective_fail_times = max(fail_times_cfg, state_fail_times)
 
