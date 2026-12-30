@@ -102,6 +102,7 @@ class NodeExecutorRegistry:
         if isinstance(static_values, dict):
             for key, val in static_values.items():
                 rendered = render_template(val, working_state) if isinstance(val, str) else val
+                _assert_finite_json(rendered, node.id)
                 computed[str(key)] = rendered
                 working_state[str(key)] = rendered
 

@@ -197,3 +197,27 @@ async def test_transform_rejects_non_finite_float_outputs() -> None:
                 attempt=1,
             )
         assert exc_info.value.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_transform_rejects_non_finite_float_in_set_config() -> None:
+    from chronograph.engine.dag_compiler import compile_dag
+
+    spec = compile_dag(
+        "nodes:\n"
+        "  - id: tx_set_bad\n"
+        "    node_type: transform\n"
+        "    config:\n"
+        "      set:\n"
+        "        bad: .nan\n"
+    )
+    registry = NodeExecutorRegistry()
+    with pytest.raises(NodeExecutionError, match="non-finite float") as exc_info:
+        await registry.execute(
+            node=spec.nodes_by_id["tx_set_bad"],
+            state={},
+            outgoing_edges=[],
+            predecessor_ids=[],
+            attempt=1,
+        )
+    assert exc_info.value.retryable is False
