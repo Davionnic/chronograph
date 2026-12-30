@@ -112,6 +112,13 @@ async def create_or_update_workflow(
             detail=str(exc),
         ) from exc
 
+    if payload.slug is not None:
+        cleaned_slug = re.sub(r"[^a-zA-Z0-9]+", "-", payload.slug.strip().lower()).strip("-")
+        if not cleaned_slug:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Workflow 'slug' must contain at least one alphanumeric character.",
+            )
     raw_slug = (
         payload.slug or compiled.spec.slug or payload.name or compiled.spec.name or "workflow"
     )

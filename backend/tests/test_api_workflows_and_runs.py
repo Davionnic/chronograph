@@ -251,3 +251,23 @@ def test_websocket_run_stream_delivers_snapshot(
 
     asyncio.run(dispose_engine())
     clear_settings_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_slug", ["   ", "---", "!!!"])
+async def test_create_workflow_rejects_non_alphanumeric_slug_without_overwriting_default(
+    api_client: AsyncClient, bad_slug: str
+) -> None:
+    graph = {"nodes": [{"id": "s1", "node_type": "transform"}], "edges": []}
+    base = await api_client.post(
+        "/api/v1/workflows", json={"slug": "custom-workflow", "graph": graph}
+    )
+    assert base.status_code == 201
+    v1 = base.json()["version"]
+
+    bad = await api_client.post("/api/v1/workflows", json={"slug": bad_slug, "graph": graph})
+    assert bad.status_code == 422
+
+    after = await api_client.get("/api/v1/workflows/custom-workflow")
+    assert after.status_code == 200
+    assert after.json()["version"] == v1
