@@ -87,6 +87,10 @@ chronograph runs --workflow research-fanout-synthesis --in-process
 chronograph workflows
 chronograph workflows --in-process
 
+# List human-in-the-loop approval requests, newest first (filter with --status)
+chronograph approvals --status pending
+chronograph approvals --in-process
+
 # Seed database or launch API server
 chronograph seed
 chronograph serve --port 8000

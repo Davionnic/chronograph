@@ -543,6 +543,80 @@ def workflows(
 
 
 @app.command()
+def approvals(
+    approval_status: str | None = typer.Option(
+        None,
+        "--status",
+        "-s",
+        help="Only show approvals with this status: pending, approved, rejected, or cancelled.",
+    ),
+    in_process: bool = typer.Option(
+        False,
+        "--in-process",
+        help="Read directly from the local database without a running HTTP server.",
+    ),
+    api_url: str = typer.Option("http://127.0.0.1:8000", "--api-url", help="ChronoGraph API URL."),
+) -> None:
+    """List human-in-the-loop approval requests, newest first, with run, node, and reviewer."""
+    allowed = ("pending", "approved", "rejected", "cancelled")
+    if approval_status is not None:
+        approval_status = approval_status.strip().lower()
+        if approval_status not in allowed:
+            console.print(
+                f"[bold red]Unknown approval status:[/bold red] {approval_status}. "
+                f"Use one of: {', '.join(allowed)}."
+            )
+            raise typer.Exit(code=2)
+
+    if in_process:
+
+        async def _list_in_process() -> list[dict[str, Any]]:
+            from chronograph.api.deps import serialize_approval
+            from chronograph.db.models import ApprovalRequest
+
+            await init_db()
+            factory = get_session_factory()
+            try:
+                async with factory() as session:
+                    await seed_demo_data(session)
+                    stmt = select(ApprovalRequest).order_by(ApprovalRequest.id.desc())
+                    if approval_status is not None:
+                        stmt = stmt.where(ApprovalRequest.status == approval_status)
+                    rows = (await session.execute(stmt)).scalars().all()
+                    return [serialize_approval(row).model_dump(mode="json") for row in rows]
+            finally:
+                await dispose_engine()
+
+        data = asyncio.run(_list_in_process())
+    else:
+        params: dict[str, Any] = {}
+        if approval_status is not None:
+            params["status"] = approval_status
+        resp = _get_api(f"{api_url.rstrip('/')}/api/v1/approvals", params, timeout=15.0)
+        data = resp.json()
+
+    if not data:
+        console.print("No approval requests found for the selected filter.")
+        return
+
+    console.print(f"[bold]Approval Requests ({len(data)})[/bold]")
+    for item in data:
+        created = str(item.get("created_at") or "")[:19].replace("T", " ")
+        console.print(
+            f"#{item['id']}  {created}  {item['workflow_slug']}  node={item['node_id']}  "
+            f"{str(item['status']).upper()}  run={item['run_id']}",
+            highlight=False,
+        )
+        console.print(f"    {_short(item.get('prompt'))}", highlight=False)
+        if item.get("reviewer") or item.get("comment"):
+            console.print(
+                f"    reviewer={item.get('reviewer') or '-'}  "
+                f"comment={_short(item.get('comment'), 60)}",
+                highlight=False,
+            )
+
+
+@app.command()
 def demo() -> None:
     """Run an end-to-end in-process showcase: Fan-Out DAG -> HITL Approval -> Time-Travel Fork."""
 

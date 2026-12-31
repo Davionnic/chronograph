@@ -365,3 +365,81 @@ def test_cli_workflows_remote_unreachable_exits_cleanly(monkeypatch: pytest.Monk
     result = runner.invoke(cli_app, ["workflows"])
     assert result.exit_code == 1
     assert "Could not reach the ChronoGraph API" in _plain(result.stdout)
+
+
+def test_cli_approvals_lists_seeded_requests_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated_runs_db(tmp_path, monkeypatch, "cli_approvals.db")
+    result = runner.invoke(cli_app, ["approvals", "--in-process"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.stdout
+    out = _plain(result.stdout)
+    assert "Approval Requests (4)" in out
+    assert "PENDING" in out
+    assert "reviewer=sre-captain" in out
+
+    pending = runner.invoke(
+        cli_app, ["approvals", "--in-process", "--status", "pending"], env={"COLUMNS": "200"}
+    )
+    assert pending.exit_code == 0, pending.stdout
+    pending_out = _plain(pending.stdout)
+    assert "Approval Requests (2)" in pending_out
+    assert "APPROVED" not in pending_out
+    clear_settings_cache()
+
+
+def test_cli_approvals_rejects_unknown_status() -> None:
+    result = runner.invoke(cli_app, ["approvals", "--in-process", "--status", "bogus"])
+    assert result.exit_code == 2
+    assert "Unknown approval status" in _plain(result.stdout)
+
+
+def test_cli_approvals_remote_passes_status_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    captured: dict[str, object] = {}
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        captured["url"] = url
+        captured["params"] = dict(params)
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 7,
+                    "run_id": "run-abc",
+                    "workflow_slug": "release-approval-pipeline",
+                    "node_id": "prod_release_gate",
+                    "prompt": "Promote release v3.0.0 to prod?",
+                    "state_preview": {},
+                    "status": "rejected",
+                    "reviewer": "release-manager",
+                    "comment": "Canary error rate too high.",
+                    "created_at": "2026-12-31T10:00:00",
+                    "resolved_at": "2026-12-31T10:05:00",
+                }
+            ],
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(cli_app, ["approvals", "--status", "Rejected"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.stdout
+    out = _plain(result.stdout)
+    assert captured["url"] == "http://127.0.0.1:8000/api/v1/approvals"
+    assert captured["params"] == {"status": "rejected"}
+    assert "#7" in out
+    assert "REJECTED  run=run-abc" in out
+    assert "reviewer=release-manager  comment=Canary error rate too high." in out
+
+
+def test_cli_approvals_remote_unreachable_exits_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(cli_app, ["approvals"])
+    assert result.exit_code == 1
+    assert "Could not reach the ChronoGraph API" in _plain(result.stdout)
