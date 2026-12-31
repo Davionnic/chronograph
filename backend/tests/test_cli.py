@@ -200,3 +200,106 @@ def test_cli_remote_run_reports_unreachable_server(monkeypatch: pytest.MonkeyPat
     assert result.exit_code == 1
     assert "Could not reach the ChronoGraph API" in _plain(result.stdout)
     assert "--in-process" in _plain(result.stdout)
+
+
+def _isolated_runs_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    db_file = tmp_path / name
+    monkeypatch.setenv("CHRONOGRAPH_DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    clear_settings_cache()
+
+
+def test_cli_runs_lists_seeded_runs_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated_runs_db(tmp_path, monkeypatch, "cli_runs.db")
+    result = runner.invoke(cli_app, ["runs", "--in-process"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.stdout
+    out = _plain(result.stdout)
+    assert "Workflow Runs (11)" in out
+    assert "research-fanout-synthesis" in out
+    assert "forked from" in out
+    clear_settings_cache()
+
+
+def test_cli_runs_filters_by_workflow_status_and_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated_runs_db(tmp_path, monkeypatch, "cli_runs_filter.db")
+    limited = runner.invoke(
+        cli_app, ["runs", "--in-process", "--limit", "3"], env={"COLUMNS": "200"}
+    )
+    assert limited.exit_code == 0, limited.stdout
+    assert "Workflow Runs (3)" in _plain(limited.stdout)
+
+    failed = runner.invoke(
+        cli_app, ["runs", "--in-process", "--status", "failed"], env={"COLUMNS": "200"}
+    )
+    assert failed.exit_code == 0, failed.stdout
+    failed_out = _plain(failed.stdout)
+    assert "Workflow Runs (1)" in failed_out
+    assert "FAILED" in failed_out
+    assert "SUCCEEDED" not in failed_out
+    assert "WAITING_APPROVAL" not in failed_out
+
+    missing = runner.invoke(
+        cli_app,
+        ["runs", "--in-process", "--workflow", "no-such-workflow"],
+        env={"COLUMNS": "200"},
+    )
+    assert missing.exit_code == 0, missing.stdout
+    assert "No workflow runs found" in _plain(missing.stdout)
+
+    bad_status = runner.invoke(cli_app, ["runs", "--in-process", "--status", "paused"])
+    assert bad_status.exit_code == 2
+    clear_settings_cache()
+
+
+def test_cli_runs_remote_reads_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    captured: dict[str, object] = {}
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        captured["url"] = url
+        captured["params"] = params
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "run_id": "run-abc123def456",
+                    "workflow_slug": "research-fanout-synthesis",
+                    "status": "succeeded",
+                    "parent_run_id": None,
+                    "forked_from_node": None,
+                    "total_duration_ms": 42,
+                    "executed_steps": 5,
+                    "replayed_steps": 0,
+                    "created_at": "2026-12-31T10:00:00",
+                }
+            ],
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(
+        cli_app,
+        ["runs", "--workflow", "research-fanout-synthesis", "--limit", "5"],
+        env={"COLUMNS": "200"},
+    )
+    assert result.exit_code == 0, result.stdout
+    assert captured["url"] == "http://127.0.0.1:8000/api/v1/runs"
+    assert captured["params"] == {"limit": 5, "workflow_slug": "research-fanout-synthesis"}
+    assert "run-abc123def456" in _plain(result.stdout)
+
+
+def test_cli_runs_remote_unreachable_exits_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(cli_app, ["runs"])
+    assert result.exit_code == 1
+    assert "Could not reach the ChronoGraph API" in _plain(result.stdout)
+    assert "--in-process" in _plain(result.stdout)

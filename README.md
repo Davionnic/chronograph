@@ -79,6 +79,10 @@ chronograph run examples/pr_review_workflow.yaml --in-process
 # Time-Travel Fork an existing run from any node with patched state
 chronograph fork <run_id> --from-node risk_router --patch-json '{"composite_risk": 20}' --in-process
 
+# List durable workflow runs, newest first (add --in-process to read the local database)
+chronograph runs --status succeeded --limit 10
+chronograph runs --workflow research-fanout-synthesis --in-process
+
 # Seed database or launch API server
 chronograph seed
 chronograph serve --port 8000

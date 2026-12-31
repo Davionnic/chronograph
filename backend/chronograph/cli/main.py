@@ -15,8 +15,9 @@ from rich.panel import Panel
 from rich.table import Table
 from sqlalchemy import select
 
-from chronograph.db.models import StepExecution, WorkflowDefinition
+from chronograph.db.models import StepExecution, WorkflowDefinition, WorkflowRun
 from chronograph.db.session import dispose_engine, get_session_factory, init_db
+from chronograph.domain.enums import RunStatus
 from chronograph.domain.errors import ChronoGraphError
 from chronograph.engine.dag_compiler import compile_dag, spec_to_graph_dict
 from chronograph.engine.orchestrator import DurableOrchestrator
@@ -380,6 +381,109 @@ def fork(
         total_duration_ms=detail["total_duration_ms"],
         steps=detail["steps"],
     )
+
+
+def _get_api(url: str, params: dict[str, Any], timeout: float) -> httpx.Response:
+    """GET from the ChronoGraph API, turning transport and HTTP errors into clean CLI exits."""
+    try:
+        resp = httpx.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        try:
+            detail = exc.response.json().get("detail", exc.response.text)
+        except ValueError:
+            detail = exc.response.text
+        console.print(
+            f"[bold red]API request failed ({exc.response.status_code}):[/bold red] {detail}"
+        )
+        raise typer.Exit(code=1) from exc
+    except httpx.RequestError as exc:
+        console.print(
+            f"[bold red]Could not reach the ChronoGraph API at {url}:[/bold red] {exc}. "
+            "Start it with 'chronograph serve' or use --in-process."
+        )
+        raise typer.Exit(code=1) from exc
+    return resp
+
+
+@app.command()
+def runs(
+    workflow: str | None = typer.Option(
+        None, "--workflow", "-w", help="Only show runs of this workflow slug."
+    ),
+    status: RunStatus | None = typer.Option(
+        None, "--status", "-s", help="Only show runs with this status."
+    ),
+    limit: int = typer.Option(
+        20, "--limit", "-l", min=1, max=500, help="Maximum number of runs to show."
+    ),
+    in_process: bool = typer.Option(
+        False,
+        "--in-process",
+        help="Read directly from the local database without a running HTTP server.",
+    ),
+    api_url: str = typer.Option("http://127.0.0.1:8000", "--api-url", help="ChronoGraph API URL."),
+) -> None:
+    """List durable workflow runs, newest first, with status, duration, and fork lineage."""
+    if in_process:
+
+        async def _list_in_process() -> list[dict[str, Any]]:
+            await init_db()
+            factory = get_session_factory()
+            try:
+                async with factory() as session:
+                    await seed_demo_data(session)
+                    stmt = select(WorkflowRun).order_by(WorkflowRun.id.desc()).limit(limit)
+                    if workflow:
+                        stmt = stmt.where(WorkflowRun.workflow_slug == workflow)
+                    if status is not None:
+                        stmt = stmt.where(WorkflowRun.status == status.value)
+                    rows = (await session.execute(stmt)).scalars().all()
+                    return [
+                        {
+                            "run_id": row.run_id,
+                            "workflow_slug": row.workflow_slug,
+                            "status": row.status,
+                            "parent_run_id": row.parent_run_id,
+                            "forked_from_node": row.forked_from_node,
+                            "total_duration_ms": row.total_duration_ms,
+                            "executed_steps": row.executed_steps,
+                            "replayed_steps": row.replayed_steps,
+                            "created_at": row.created_at.isoformat() if row.created_at else "",
+                        }
+                        for row in rows
+                    ]
+            finally:
+                await dispose_engine()
+
+        data = asyncio.run(_list_in_process())
+    else:
+        params: dict[str, Any] = {"limit": limit}
+        if workflow:
+            params["workflow_slug"] = workflow
+        if status is not None:
+            params["status"] = status.value
+        resp = _get_api(f"{api_url.rstrip('/')}/api/v1/runs", params, timeout=15.0)
+        data = resp.json()
+
+    if not data:
+        console.print("No workflow runs found for the selected filters.")
+        return
+
+    console.print(f"[bold]Workflow Runs ({len(data)})[/bold]")
+    for item in data:
+        created = str(item.get("created_at") or "")[:19].replace("T", " ")
+        console.print(
+            f"{item['run_id']}  {created}  {item['workflow_slug']}  "
+            f"{str(item['status']).upper()}  {item.get('total_duration_ms', 0)}ms  "
+            f"steps={item.get('executed_steps', 0)}  replayed={item.get('replayed_steps', 0)}",
+            highlight=False,
+        )
+        if item.get("parent_run_id"):
+            console.print(
+                f"    forked from {item['parent_run_id']} at {item.get('forked_from_node')}",
+                highlight=False,
+            )
 
 
 @app.command()
