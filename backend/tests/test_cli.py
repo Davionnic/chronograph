@@ -303,3 +303,65 @@ def test_cli_runs_remote_unreachable_exits_cleanly(monkeypatch: pytest.MonkeyPat
     assert result.exit_code == 1
     assert "Could not reach the ChronoGraph API" in _plain(result.stdout)
     assert "--in-process" in _plain(result.stdout)
+
+
+def test_cli_workflows_lists_seeded_workflows_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated_runs_db(tmp_path, monkeypatch, "cli_workflows.db")
+    result = runner.invoke(cli_app, ["workflows", "--in-process"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.stdout
+    out = _plain(result.stdout)
+    assert "Workflows (" in out
+    assert "research-fanout-synthesis" in out
+    assert "pr-security-review" in out
+    assert "nodes=" in out
+    assert "layers=" in out
+    clear_settings_cache()
+
+
+def test_cli_workflows_remote_reads_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    captured: dict[str, object] = {}
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        captured["url"] = url
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "slug": "invoice-approval",
+                    "name": "Invoice Approval",
+                    "description": "Route invoices to finance for sign-off.",
+                    "version": 3,
+                    "is_active": False,
+                    "node_count": 4,
+                    "edge_count": 3,
+                    "layer_count": 2,
+                    "created_at": "2026-12-31T10:00:00",
+                    "updated_at": "2026-12-31T10:00:00",
+                }
+            ],
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(cli_app, ["workflows"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.stdout
+    out = _plain(result.stdout)
+    assert captured["url"] == "http://127.0.0.1:8000/api/v1/workflows"
+    assert "invoice-approval  v3  inactive  nodes=4  edges=3  layers=2" in out
+    assert "Route invoices to finance" in out
+
+
+def test_cli_workflows_remote_unreachable_exits_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(cli_app, ["workflows"])
+    assert result.exit_code == 1
+    assert "Could not reach the ChronoGraph API" in _plain(result.stdout)

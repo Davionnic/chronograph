@@ -83,6 +83,10 @@ chronograph fork <run_id> --from-node risk_router --patch-json '{"composite_risk
 chronograph runs --status succeeded --limit 10
 chronograph runs --workflow research-fanout-synthesis --in-process
 
+# List registered workflows with version, active state, and node, edge, and layer counts
+chronograph workflows
+chronograph workflows --in-process
+
 # Seed database or launch API server
 chronograph seed
 chronograph serve --port 8000

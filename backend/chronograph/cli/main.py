@@ -486,6 +486,62 @@ def runs(
             )
 
 
+def _short(text: object, width: int = 90) -> str:
+    value = " ".join(str(text or "").split())
+    return value if len(value) <= width else value[: width - 3] + "..."
+
+
+@app.command()
+def workflows(
+    in_process: bool = typer.Option(
+        False,
+        "--in-process",
+        help="Read directly from the local database without a running HTTP server.",
+    ),
+    api_url: str = typer.Option("http://127.0.0.1:8000", "--api-url", help="ChronoGraph API URL."),
+) -> None:
+    """List registered workflows with version, node, edge, and parallel-layer counts."""
+    if in_process:
+
+        async def _list_in_process() -> list[dict[str, Any]]:
+            from chronograph.api.deps import serialize_workflow_summary
+
+            await init_db()
+            factory = get_session_factory()
+            try:
+                async with factory() as session:
+                    await seed_demo_data(session)
+                    stmt = select(WorkflowDefinition).order_by(WorkflowDefinition.slug.asc())
+                    rows = (await session.execute(stmt)).scalars().all()
+                    return [
+                        serialize_workflow_summary(row).model_dump(mode="json") for row in rows
+                    ]
+            finally:
+                await dispose_engine()
+
+        data = asyncio.run(_list_in_process())
+    else:
+        resp = _get_api(f"{api_url.rstrip('/')}/api/v1/workflows", {}, timeout=15.0)
+        data = resp.json()
+
+    if not data:
+        console.print("No workflows registered.")
+        return
+
+    console.print(f"[bold]Workflows ({len(data)})[/bold]")
+    for item in data:
+        state = "active" if item.get("is_active", True) else "inactive"
+        console.print(
+            f"{item['slug']}  v{item.get('version', 1)}  {state}  "
+            f"nodes={item.get('node_count', 0)}  edges={item.get('edge_count', 0)}  "
+            f"layers={item.get('layer_count', 0)}",
+            highlight=False,
+        )
+        console.print(f"    {_short(item.get('name'))}", highlight=False)
+        if item.get("description"):
+            console.print(f"    {_short(item.get('description'))}", highlight=False)
+
+
 @app.command()
 def demo() -> None:
     """Run an end-to-end in-process showcase: Fan-Out DAG -> HITL Approval -> Time-Travel Fork."""
