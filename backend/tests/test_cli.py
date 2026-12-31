@@ -443,3 +443,72 @@ def test_cli_approvals_remote_unreachable_exits_cleanly(monkeypatch: pytest.Monk
     result = runner.invoke(cli_app, ["approvals"])
     assert result.exit_code == 1
     assert "Could not reach the ChronoGraph API" in _plain(result.stdout)
+
+
+def test_cli_dlq_lists_seeded_items_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated_runs_db(tmp_path, monkeypatch, "cli_dlq.db")
+    result = runner.invoke(cli_app, ["dlq", "--in-process"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.stdout
+    out = _plain(result.stdout)
+    assert "Dead-Letter Queue (1)" in out
+    assert "node=log_correlator" in out
+    assert "attempts=3  unresolved" in out
+
+    resolved = runner.invoke(
+        cli_app, ["dlq", "--in-process", "--resolved"], env={"COLUMNS": "200"}
+    )
+    assert resolved.exit_code == 0, resolved.stdout
+    assert "No dead-letter queue items found" in _plain(resolved.stdout)
+    clear_settings_cache()
+
+
+def test_cli_dlq_remote_passes_resolved_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    captured: dict[str, object] = {}
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        captured["url"] = url
+        captured["params"] = dict(params)
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 5,
+                    "run_id": "run-dlq",
+                    "workflow_slug": "research-fanout-synthesis",
+                    "node_id": "paper_search",
+                    "attempts": 4,
+                    "error_message": "Search API timed out after 4 attempts.",
+                    "payload": {},
+                    "resolved": True,
+                    "created_at": "2026-12-31T10:00:00",
+                    "resolved_at": "2026-12-31T11:00:00",
+                }
+            ],
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(cli_app, ["dlq", "--resolved"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.stdout
+    out = _plain(result.stdout)
+    assert captured["url"] == "http://127.0.0.1:8000/api/v1/dlq"
+    assert captured["params"] == {"resolved": "true"}
+    assert "#5" in out
+    assert "attempts=4  resolved  run=run-dlq" in out
+    assert "Search API timed out" in out
+
+
+def test_cli_dlq_remote_unreachable_exits_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(cli_app, ["dlq"])
+    assert result.exit_code == 1
+    assert "Could not reach the ChronoGraph API" in _plain(result.stdout)

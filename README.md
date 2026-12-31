@@ -91,6 +91,10 @@ chronograph workflows --in-process
 chronograph approvals --status pending
 chronograph approvals --in-process
 
+# List dead-letter queue items from exhausted retries (filter with --resolved or --unresolved)
+chronograph dlq --unresolved
+chronograph dlq --in-process
+
 # Seed database or launch API server
 chronograph seed
 chronograph serve --port 8000

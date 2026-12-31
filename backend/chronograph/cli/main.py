@@ -617,6 +617,64 @@ def approvals(
 
 
 @app.command()
+def dlq(
+    resolved: bool | None = typer.Option(
+        None,
+        "--resolved/--unresolved",
+        help="Show only resolved items, or only items still waiting for recovery.",
+    ),
+    in_process: bool = typer.Option(
+        False,
+        "--in-process",
+        help="Read directly from the local database without a running HTTP server.",
+    ),
+    api_url: str = typer.Option("http://127.0.0.1:8000", "--api-url", help="ChronoGraph API URL."),
+) -> None:
+    """List Dead-Letter Queue items from exhausted step retries, newest first."""
+    if in_process:
+
+        async def _list_in_process() -> list[dict[str, Any]]:
+            from chronograph.api.deps import serialize_dlq_item
+            from chronograph.db.models import DeadLetterItem
+
+            await init_db()
+            factory = get_session_factory()
+            try:
+                async with factory() as session:
+                    await seed_demo_data(session)
+                    stmt = select(DeadLetterItem).order_by(DeadLetterItem.id.desc())
+                    if resolved is not None:
+                        stmt = stmt.where(DeadLetterItem.resolved == resolved)
+                    rows = (await session.execute(stmt)).scalars().all()
+                    return [serialize_dlq_item(row).model_dump(mode="json") for row in rows]
+            finally:
+                await dispose_engine()
+
+        data = asyncio.run(_list_in_process())
+    else:
+        params: dict[str, Any] = {}
+        if resolved is not None:
+            params["resolved"] = "true" if resolved else "false"
+        resp = _get_api(f"{api_url.rstrip('/')}/api/v1/dlq", params, timeout=15.0)
+        data = resp.json()
+
+    if not data:
+        console.print("No dead-letter queue items found for the selected filter.")
+        return
+
+    console.print(f"[bold]Dead-Letter Queue ({len(data)})[/bold]")
+    for item in data:
+        created = str(item.get("created_at") or "")[:19].replace("T", " ")
+        state = "resolved" if item.get("resolved") else "unresolved"
+        console.print(
+            f"#{item['id']}  {created}  {item['workflow_slug']}  node={item['node_id']}  "
+            f"attempts={item.get('attempts', 0)}  {state}  run={item['run_id']}",
+            highlight=False,
+        )
+        console.print(f"    {_short(item.get('error_message'))}", highlight=False)
+
+
+@app.command()
 def demo() -> None:
     """Run an end-to-end in-process showcase: Fan-Out DAG -> HITL Approval -> Time-Travel Fork."""
 
