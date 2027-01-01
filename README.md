@@ -83,6 +83,10 @@ chronograph fork <run_id> --from-node risk_router --patch-json '{"composite_risk
 chronograph runs --status succeeded --limit 10
 chronograph runs --workflow research-fanout-synthesis --in-process
 
+# Inspect a run's checkpoints, errors, approvals and ordered events
+chronograph inspect-run <run_id>
+chronograph inspect-run <run_id> --in-process --json > run-report.json
+
 # List registered workflows with version, active state, and node, edge, and layer counts
 chronograph workflows
 chronograph workflows --in-process
@@ -101,6 +105,12 @@ chronograph serve --port 8000
 ```
 
 ---
+
+The `inspect-run` command reads a persisted run without executing it or
+seeding demo runs. Pass `--json` to export the same detailed snapshot returned
+by the run debugger API, including input/output snapshots, state diffs,
+ordered events and fork lineage. The JSON may contain sensitive workflow data;
+review it before sharing. Missing run IDs exit with code 1.
 
 ## REST, WebSocket & SSE API Reference
 

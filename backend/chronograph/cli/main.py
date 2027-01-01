@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import typer
@@ -672,6 +673,90 @@ def dlq(
             highlight=False,
         )
         console.print(f"    {_short(item.get('error_message'))}", highlight=False)
+
+
+@app.command("inspect-run")
+def inspect_run(
+    run_id: str = typer.Argument(..., help="Run ID from the runs command."),
+    as_json: bool = typer.Option(
+        False, "--json", help="Print the full debugger snapshot as JSON for export or scripting."
+    ),
+    in_process: bool = typer.Option(
+        False, "--in-process", help="Inspect the local database without a running HTTP server."
+    ),
+    api_url: str = typer.Option("http://127.0.0.1:8000", "--api-url", help="ChronoGraph API URL."),
+) -> None:
+    """Inspect a durable run, including checkpoints, errors, approvals and event history."""
+    if in_process:
+
+        async def _read_in_process() -> dict[str, Any] | None:
+            from chronograph.api.deps import build_run_detail
+
+            try:
+                await init_db()
+                factory = get_session_factory()
+                async with factory() as session:
+                    stmt = select(WorkflowRun).where(WorkflowRun.run_id == run_id)
+                    row = (await session.execute(stmt)).scalar_one_or_none()
+                    if row is None:
+                        return None
+                    return (await build_run_detail(session, row)).model_dump(mode="json")
+            finally:
+                await dispose_engine()
+
+        data = asyncio.run(_read_in_process())
+        if data is None:
+            typer.echo(f"Run {run_id!r} not found in the local database.", err=True)
+            raise typer.Exit(code=1)
+    else:
+        url = f"{api_url.rstrip('/')}/api/v1/runs/{quote(run_id, safe='')}"
+        resp = _get_api(url, {}, timeout=15.0)
+        data = resp.json()
+
+    if as_json:
+        # Keep successful stdout machine-readable, without Rich formatting or truncation.
+        typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
+        return
+
+    console.print(f"Workflow: {data['workflow_slug']}", markup=False)
+    if data.get("parent_run_id"):
+        console.print(
+            f"Forked from {data['parent_run_id']} at {data.get('forked_from_node')}",
+            markup=False,
+        )
+    _render_steps_table(
+        title="Durable Run Checkpoints",
+        run_id=data["run_id"],
+        status_label=data["status"],
+        replayed_steps=data["replayed_steps"],
+        executed_steps=data["executed_steps"],
+        total_duration_ms=data["total_duration_ms"],
+        steps=data["steps"],
+    )
+    if data.get("error_message"):
+        console.print(f"Run error: {data['error_message']}", markup=False)
+    for step in data["steps"]:
+        if step.get("error_message"):
+            console.print(
+                f"Step error ({step['node_id']}, attempt {step['attempt']}): "
+                f"{step['error_message']}",
+                markup=False,
+            )
+
+    console.print(f"Approvals ({len(data['approvals'])})")
+    for approval in data["approvals"]:
+        console.print(
+            f"#{approval['id']}  {approval['node_id']}  {approval['status']}  "
+            f"reviewer={approval.get('reviewer') or '-'}",
+            markup=False,
+        )
+
+    console.print(f"Execution Events ({len(data['events'])})")
+    for event in data["events"]:
+        console.print(
+            f"#{event['seq']}  {event['event_type']}  {event.get('node_id') or '-'}",
+            markup=False,
+        )
 
 
 @app.command()

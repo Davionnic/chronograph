@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -512,3 +514,92 @@ def test_cli_dlq_remote_unreachable_exits_cleanly(monkeypatch: pytest.MonkeyPatc
     result = runner.invoke(cli_app, ["dlq"])
     assert result.exit_code == 1
     assert "Could not reach the ChronoGraph API" in _plain(result.stdout)
+
+
+def test_cli_inspect_run_exports_persisted_debugger_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    _isolated_runs_db(tmp_path, monkeypatch, "cli_inspect.db")
+    blueprint = tmp_path / "trace.yaml"
+    blueprint.write_text(
+        """
+slug: trace-observability
+nodes:
+  - id: trace_step
+    node_type: transform
+    config:
+      set:
+        marker: persisted
+edges: []
+""",
+        encoding="utf-8",
+    )
+    run = runner.invoke(
+        cli_app,
+        ["run", str(blueprint), "--in-process", "--input-json",
+         '{"topic":"Trace observability"}'],
+    )
+    assert run.exit_code == 0, run.stdout
+    match = re.search(r"run-[0-9a-f]{12}", run.stdout)
+    assert match is not None
+    run_id = match.group(0)
+
+    report = runner.invoke(cli_app, ["inspect-run", run_id, "--in-process", "--json"])
+    assert report.exit_code == 0, report.stdout
+    payload = json.loads(report.stdout)
+    assert payload["run_id"] == run_id
+    assert payload["status"] == "succeeded"
+    assert payload["input_data"]["topic"] == "Trace observability"
+    assert payload["steps"]
+    assert any(step["state_diff"]["added"] for step in payload["steps"])
+    event_sequences = [event["seq"] for event in payload["events"]]
+    assert event_sequences == sorted(set(event_sequences))
+    assert payload["events"]
+
+    report_again = runner.invoke(cli_app, ["inspect-run", run_id, "--in-process", "--json"])
+    assert report_again.exit_code == 0, report_again.stdout
+    assert json.loads(report_again.stdout) == payload
+
+    summary = runner.invoke(cli_app, ["inspect-run", run_id, "--in-process"])
+    assert summary.exit_code == 0, summary.stdout
+    assert "Durable Run Checkpoints" in _plain(summary.stdout)
+    assert f"Execution Events ({len(event_sequences)})" in _plain(summary.stdout)
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        assert url == f"http://127.0.0.1:8000/api/v1/runs/{run_id}"
+        assert params == {}
+        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    remote = runner.invoke(cli_app, ["inspect-run", run_id, "--json"])
+    assert remote.exit_code == 0, remote.stdout
+    assert json.loads(remote.stdout) == payload
+    clear_settings_cache()
+
+
+def test_cli_inspect_missing_run_does_not_seed_demo_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated_runs_db(tmp_path, monkeypatch, "cli_inspect_empty.db")
+    result = runner.invoke(cli_app, ["inspect-run", "missing", "--in-process", "--json"])
+    assert result.exit_code == 1
+    assert "not found" in result.stderr
+    with closing(sqlite3.connect(tmp_path / "cli_inspect_empty.db")) as conn:
+        assert conn.execute("select count(*) from workflow_runs").fetchone()[0] == 0
+    clear_settings_cache()
+
+
+def test_cli_inspect_run_remote_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def fake_get(url: str, params: dict, timeout: float) -> httpx.Response:
+        return httpx.Response(
+            404, json={"detail": "Run 'missing' not found."}, request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    result = runner.invoke(cli_app, ["inspect-run", "missing", "--json"])
+    assert result.exit_code == 1
+    assert "API request failed (404)" in _plain(result.stdout)
