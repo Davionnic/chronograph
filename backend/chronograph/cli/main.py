@@ -11,6 +11,7 @@ from urllib.parse import quote
 import httpx
 import typer
 import uvicorn
+from pydantic import ValidationError
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -22,6 +23,7 @@ from chronograph.domain.enums import RunStatus
 from chronograph.domain.errors import ChronoGraphError
 from chronograph.engine.dag_compiler import compile_dag, spec_to_graph_dict
 from chronograph.engine.orchestrator import DurableOrchestrator
+from chronograph.schemas.run import ApprovalDecisionRequest
 from chronograph.seed import seed_demo_data, seed_workflows
 
 app = typer.Typer(
@@ -615,6 +617,117 @@ def approvals(
                 f"comment={_short(item.get('comment'), 60)}",
                 highlight=False,
             )
+
+
+def _decide_approval(
+    *,
+    run_id: str,
+    node_id: str,
+    reviewer: str,
+    comment: str,
+    patch: dict[str, Any],
+    approved: bool,
+    in_process: bool,
+    api_url: str,
+) -> None:
+    # Match the API's request constraints even when no HTTP server is running.
+    try:
+        decision = ApprovalDecisionRequest(
+            node_id=node_id, reviewer=reviewer, comment=comment, state_patch=patch,
+        )
+        json.dumps(patch, allow_nan=False)
+    except (ValidationError, ValueError) as exc:
+        typer.echo(f"Invalid approval decision: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    if in_process:
+
+        async def _apply_in_process() -> dict[str, Any]:
+            from chronograph.api.deps import build_run_detail
+
+            try:
+                await init_db()
+                factory = get_session_factory()
+                async with factory() as session:
+                    orchestrator = DurableOrchestrator()
+                    if approved:
+                        row = await orchestrator.approve_run(
+                            session, run_id, node_id=decision.node_id,
+                            reviewer=decision.reviewer, comment=decision.comment,
+                            state_patch=decision.state_patch,
+                        )
+                    else:
+                        row = await orchestrator.reject_run(
+                            session, run_id, node_id=decision.node_id,
+                            reviewer=decision.reviewer, comment=decision.comment,
+                        )
+                    return (await build_run_detail(session, row)).model_dump(mode="json")
+            finally:
+                await dispose_engine()
+
+        try:
+            data = asyncio.run(_apply_in_process())
+        except ChronoGraphError as exc:
+            typer.echo(f"Approval decision failed: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+    else:
+        action = "approve" if approved else "reject"
+        url = f"{api_url.rstrip('/')}/api/v1/runs/{quote(run_id, safe='')}/{action}"
+        response = _post_api(url, decision.model_dump(mode="json"), timeout=60.0)
+        data = response.json()
+
+    console.print(
+        f"Decision recorded: {'approved' if approved else 'rejected'} "
+        f"node={node_id} reviewer={reviewer}",
+        markup=False,
+    )
+    _render_steps_table(
+        title="Run after Approval Decision",
+        run_id=data["run_id"],
+        status_label=data["status"],
+        replayed_steps=data["replayed_steps"],
+        executed_steps=data["executed_steps"],
+        total_duration_ms=data["total_duration_ms"],
+        steps=data["steps"],
+    )
+    if data.get("error_message"):
+        console.print(f"Run error: {data['error_message']}", markup=False)
+    if data["status"] == RunStatus.FAILED:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def approve(
+    run_id: str = typer.Argument(..., help="Run ID shown in the approvals queue."),
+    node_id: str = typer.Option(..., "--node", help="Exact pending approval gate node ID."),
+    reviewer: str = typer.Option(..., "--reviewer", help="Reviewer name for the durable audit."),
+    comment: str = typer.Option("", "--comment", help="Optional decision comment."),
+    patch_json: str = typer.Option("{}", "--patch-json", help="JSON state patch before resuming."),
+    in_process: bool = typer.Option(False, "--in-process", help="Use the local database."),
+    api_url: str = typer.Option("http://127.0.0.1:8000", "--api-url", help="ChronoGraph API URL."),
+) -> None:
+    """Approve an explicitly selected pending gate and resume its workflow."""
+    patch = _parse_json_arg(patch_json, "--patch-json")
+    _decide_approval(
+        run_id=run_id, node_id=node_id, reviewer=reviewer, comment=comment,
+        patch=patch, approved=True, in_process=in_process, api_url=api_url,
+    )
+
+
+@app.command()
+def reject(
+    run_id: str = typer.Argument(..., help="Run ID shown in the approvals queue."),
+    node_id: str = typer.Option(..., "--node", help="Exact pending approval gate node ID."),
+    reviewer: str = typer.Option(..., "--reviewer", help="Reviewer name for the durable audit."),
+    comment: str = typer.Option("", "--comment", help="Optional explanation of the rejection."),
+    in_process: bool = typer.Option(False, "--in-process", help="Use the local database."),
+    api_url: str = typer.Option("http://127.0.0.1:8000", "--api-url", help="ChronoGraph API URL."),
+) -> None:
+    """Reject an explicitly selected pending gate and cancel its workflow."""
+    _decide_approval(
+        run_id=run_id, node_id=node_id, reviewer=reviewer, comment=comment,
+        patch={}, approved=False, in_process=in_process, api_url=api_url,
+    )
 
 
 @app.command()

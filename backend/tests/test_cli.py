@@ -603,3 +603,138 @@ def test_cli_inspect_run_remote_not_found(monkeypatch: pytest.MonkeyPatch) -> No
     result = runner.invoke(cli_app, ["inspect-run", "missing", "--json"])
     assert result.exit_code == 1
     assert "API request failed (404)" in _plain(result.stdout)
+
+def test_cli_approval_decisions_resume_selected_gate_or_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated_runs_db(tmp_path, monkeypatch, "cli_decisions.db")
+    blueprint = tmp_path / "approval.yaml"
+    blueprint.write_text(
+        """
+slug: cli-approval
+nodes:
+  - id: gate_a
+    node_type: human_gate
+    config: {prompt: "Approve A?"}
+  - id: gate_b
+    node_type: human_gate
+    config: {prompt: "Approve B?"}
+  - id: finish
+    node_type: transform
+    config: {set: {done: true}}
+edges:
+  - {source: gate_a, target: finish}
+  - {source: gate_b, target: finish}
+""",
+        encoding="utf-8",
+    )
+
+    def start() -> str:
+        result = runner.invoke(cli_app, ["run", str(blueprint), "--in-process"])
+        assert result.exit_code == 0, result.stdout
+        match = re.search(r"run-[0-9a-f]{12}", result.stdout)
+        assert match is not None
+        return match.group(0)
+
+    def inspect(run_id: str) -> dict:
+        result = runner.invoke(cli_app, ["inspect-run", run_id, "--in-process", "--json"])
+        assert result.exit_code == 0, result.stdout
+        return json.loads(result.stdout)
+
+    run_id = start()
+    before = inspect(run_id)
+    assert before["status"] == "waiting_approval"
+    wrong_gate = runner.invoke(
+        cli_app, ["approve", run_id, "--node", "missing", "--reviewer", "reviewer", "--in-process"]
+    )
+    assert wrong_gate.exit_code == 1
+    assert "No pending approval request" in wrong_gate.stderr
+    assert inspect(run_id) == before
+
+    approved_b = runner.invoke(
+        cli_app, ["approve", run_id, "--node", "gate_b", "--reviewer", "reviewer-b",
+                  "--comment", "B cleared", "--patch-json", '{"approved_config":42}',
+                  "--in-process"]
+    )
+    assert approved_b.exit_code == 0, approved_b.stdout
+    after_b = inspect(run_id)
+    assert after_b["status"] == "waiting_approval"
+    approvals = {item["node_id"]: item for item in after_b["approvals"]}
+    assert approvals["gate_a"]["status"] == "pending"
+    assert approvals["gate_b"]["status"] == "approved"
+    assert approvals["gate_b"]["reviewer"] == "reviewer-b"
+    assert approvals["gate_b"]["comment"] == "B cleared"
+    assert after_b["state"]["approved_config"] == 42
+
+    approved_a = runner.invoke(
+        cli_app, ["approve", run_id, "--node", "gate_a", "--reviewer", "reviewer-a", "--in-process"]
+    )
+    assert approved_a.exit_code == 0, approved_a.stdout
+    resumed = inspect(run_id)
+    assert resumed["status"] == "succeeded"
+    assert resumed["state"]["done"] is True
+    assert resumed["state"]["approved_config"] == 42
+
+    other_run = start()
+    rejection = runner.invoke(
+        cli_app, ["reject", other_run, "--node", "gate_b", "--reviewer", "reviewer-b",
+                  "--comment", "Not ready", "--in-process"]
+    )
+    assert rejection.exit_code == 0, rejection.stdout
+    cancelled = inspect(other_run)
+    assert cancelled["status"] == "cancelled"
+    assert not cancelled["state"].get("done")
+    approvals = {item["node_id"]: item for item in cancelled["approvals"]}
+    assert approvals["gate_b"]["status"] == "rejected"
+    assert approvals["gate_b"]["comment"] == "Not ready"
+    assert approvals["gate_a"]["status"] == "cancelled"
+    assert any(event["event_type"] == "approval_rejected" for event in cancelled["events"])
+    clear_settings_cache()
+
+
+@pytest.mark.parametrize(
+    ("command", "extra_args", "status", "patch"),
+    [
+        ("approve", ["--patch-json", '{"flag":true}'], "succeeded", {"flag": True}),
+        ("reject", [], "cancelled", {}),
+    ],
+)
+def test_cli_approval_posts_exact_decision_payload(
+    monkeypatch: pytest.MonkeyPatch, command: str, extra_args: list[str],
+    status: str, patch: dict,
+) -> None:
+    import httpx
+
+    def fake_post(url: str, json: dict, timeout: float) -> httpx.Response:
+        assert url == f"http://127.0.0.1:8000/api/v1/runs/run-demo/{command}"
+        assert json == {
+            "reviewer": "reviewer", "comment": "reviewed", "node_id": "gate", "state_patch": patch,
+        }
+        return httpx.Response(
+            200, request=httpx.Request("POST", url),
+            json={"run_id": "run-demo", "status": status, "total_duration_ms": 1,
+                  "replayed_steps": 0, "executed_steps": 1, "steps": []},
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    result = runner.invoke(
+        cli_app, [command, "run-demo", "--node", "gate", "--reviewer", "reviewer",
+                  "--comment", "reviewed", *extra_args]
+    )
+    assert result.exit_code == 0, result.stdout
+    assert status in _plain(result.stdout)
+
+
+def test_cli_approval_rejects_invalid_patch_before_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def unexpected_post(*args: object, **kwargs: object) -> None:
+        pytest.fail("Invalid approval must not contact the API")
+
+    monkeypatch.setattr(httpx, "post", unexpected_post)
+    for invalid in ("[]", '{"bad":NaN}'):
+        result = runner.invoke(
+            cli_app, ["approve", "run-demo", "--node", "gate", "--reviewer", "reviewer",
+                      "--patch-json", invalid]
+        )
+        assert result.exit_code == 2

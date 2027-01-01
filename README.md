@@ -95,6 +95,10 @@ chronograph workflows --in-process
 chronograph approvals --status pending
 chronograph approvals --in-process
 
+# Resolve an exact pending human gate from the queue
+chronograph approve <run_id> --node security_lead_gate --reviewer reviewer --comment "Reviewed"
+chronograph reject <run_id> --node security_lead_gate --reviewer reviewer --comment "Needs revision"
+
 # List dead-letter queue items from exhausted retries (filter with --resolved or --unresolved)
 chronograph dlq --unresolved
 chronograph dlq --in-process
@@ -105,6 +109,13 @@ chronograph serve --port 8000
 ```
 
 ---
+
+The `approve` and `reject` commands require an explicit gate node and reviewer
+so they never select a pending review implicitly. Approval resumes the run
+and can accept a JSON state patch through `--patch-json`; rejection cancels
+the workflow. Add `--in-process` to decide against the local database without
+a server. Decisions and reviewer comments are recorded by the existing durable
+approval engine. If a resumed run fails, approval exits with code 1.
 
 The `inspect-run` command reads a persisted run without executing it or
 seeding demo runs. Pass `--json` to export the same detailed snapshot returned
