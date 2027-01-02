@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from chronograph.domain.enums import EventType, NodeType, RunStatus, StepStatus
 from chronograph.schemas.workflow import DAGLayoutRead
+
+
+def _assert_finite(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Non-finite float values (NaN, Infinity) are not allowed.")
+    if isinstance(value, dict):
+        for v in value.values():
+            _assert_finite(v)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _assert_finite(item)
+    return value
 
 
 class StateChangeRead(BaseModel):
@@ -32,12 +45,24 @@ class RunCreateRequest(BaseModel):
     workflow_slug: str = Field(min_length=1, max_length=120)
     input_data: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("input_data")
+    @classmethod
+    def _validate_finite_input(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _assert_finite(value)
+        return value
+
 
 class ForkRunRequest(BaseModel):
     """Request payload to time-travel fork a run from a target node with state overrides."""
 
     from_node_id: str = Field(min_length=1, max_length=120)
     state_patch: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("state_patch")
+    @classmethod
+    def _validate_finite_patch(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _assert_finite(value)
+        return value
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -48,11 +73,23 @@ class ApprovalDecisionRequest(BaseModel):
     node_id: str | None = Field(default=None, min_length=1, max_length=120)
     state_patch: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("state_patch")
+    @classmethod
+    def _validate_finite_patch(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _assert_finite(value)
+        return value
+
 
 class DLQRetryRequest(BaseModel):
     """Request payload to recover a Dead-Letter Queue item via time-travel fork."""
 
     state_patch: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("state_patch")
+    @classmethod
+    def _validate_finite_patch(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _assert_finite(value)
+        return value
 
 
 class StepExecutionRead(BaseModel):

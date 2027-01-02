@@ -271,3 +271,44 @@ async def test_create_workflow_rejects_non_alphanumeric_slug_without_overwriting
     after = await api_client.get("/api/v1/workflows/custom-workflow")
     assert after.status_code == 200
     assert after.json()["version"] == v1
+
+
+@pytest.mark.asyncio
+async def test_run_and_patch_endpoints_reject_non_finite_floats(api_client: AsyncClient) -> None:
+    raw_run = '{"workflow_slug":"research-fanout-synthesis","input_data":{"score":NaN}}'
+    bad_run = await api_client.post(
+        "/api/v1/runs",
+        content=raw_run.encode("utf-8"),
+        headers={"content-type": "application/json"},
+    )
+    assert bad_run.status_code == 422
+
+    base = await api_client.post(
+        "/api/v1/runs",
+        json={"workflow_slug": "research-fanout-synthesis", "input_data": {"topic": "finite"}},
+    )
+    assert base.status_code == 201
+    run_id = base.json()["run_id"]
+
+    raw_patch = '{"from_node_id":"executive_brief","state_patch":{"x":Infinity}}'
+    bad_fork = await api_client.post(
+        f"/api/v1/runs/{run_id}/fork",
+        content=raw_patch.encode("utf-8"),
+        headers={"content-type": "application/json"},
+    )
+    assert bad_fork.status_code == 422
+
+    bad_approve = await api_client.post(
+        f"/api/v1/runs/{run_id}/approve",
+        content=b'{"reviewer":"r","state_patch":{"x":-Infinity}}',
+        headers={"content-type": "application/json"},
+    )
+    assert bad_approve.status_code == 422
+
+    bad_dlq = await api_client.post(
+        "/api/v1/dlq/1/retry",
+        content=b'{"state_patch":{"x":NaN}}',
+        headers={"content-type": "application/json"},
+    )
+    assert bad_dlq.status_code == 422
+    assert (await api_client.get(f"/api/v1/runs/{run_id}")).status_code == 200

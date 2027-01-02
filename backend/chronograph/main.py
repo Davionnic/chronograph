@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from chronograph import __version__
 from chronograph.api import (
@@ -32,6 +36,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await seed_demo_data(session)
     yield
     await dispose_engine()
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, Exception):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 def create_app() -> FastAPI:
@@ -67,6 +83,13 @@ def create_app() -> FastAPI:
     application.include_router(approvals_router)
     application.include_router(analytics_router)
     application.include_router(ws_router)
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": _json_safe(exc.errors())})
+
     return application
 
 
