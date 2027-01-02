@@ -204,7 +204,17 @@ class NodeExecutorRegistry:
 
         live_url = node.config.get("live_url")
         if isinstance(live_url, str) and live_url.startswith(("http://", "https://")):
-            method = str(node.config.get("method", "GET")).upper()
+            raw_method = node.config.get("method", "GET")
+            if raw_method is None:
+                method = "GET"
+            elif isinstance(raw_method, str) and raw_method.strip():
+                method = raw_method.strip().upper()
+            else:
+                raise NodeExecutionError(
+                    "Invalid HTTP 'method' configuration.",
+                    node_id=node.id,
+                    retryable=False,
+                )
             template_parts = urlsplit(live_url)
             resolved_url = render_template(live_url, state)
             resolved_parts = urlsplit(resolved_url)
@@ -212,7 +222,7 @@ class NodeExecutorRegistry:
                 resolved_parts.scheme not in {"http", "https"}
                 or not resolved_parts.netloc
                 or resolved_parts.scheme != template_parts.scheme
-                or resolved_parts.hostname != template_parts.hostname
+                or resolved_parts.netloc != template_parts.netloc
             ):
                 raise NodeExecutionError(
                     f"Rendered live HTTP URL '{resolved_url}' failed host/scheme validation.",
@@ -229,8 +239,11 @@ class NodeExecutorRegistry:
                         if "application/json" in ctype
                         else {"body": resp.text[:500]}
                     )
+                _assert_finite_json(payload, node.id)
                 output = {"tool": tool_name, "status_code": resp.status_code, "data": payload}
                 return NodeResult(output=output, state_updates={output_key: output})
+            except NodeExecutionError:
+                raise
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 raise NodeExecutionError(

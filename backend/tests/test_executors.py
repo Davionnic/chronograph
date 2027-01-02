@@ -253,3 +253,69 @@ async def test_exec_http_tool_handles_null_and_rejects_invalid_fault_config() ->
                 node=bad_node, state={}, outgoing_edges=[], predecessor_ids=[], attempt=1
             )
         assert exc_info.value.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_exec_http_tool_live_url_netloc_method_and_finite_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    registry = NodeExecutorRegistry()
+    seen_methods: list[str] = []
+
+    async def _fake_request(self: httpx.AsyncClient, method: str, url: str) -> httpx.Response:
+        seen_methods.append(method)
+        return httpx.Response(
+            200,
+            text='{"ok": true}' if "ok" in url else '{"val": NaN}',
+            headers={"content-type": "application/json"},
+            request=httpx.Request(method, url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", _fake_request)
+
+    port_node = NodeSpec(
+        id="http_port",
+        node_type=NodeType.HTTP_TOOL,
+        label="Tool",
+        config={"live_url": "https://api.example.com{suffix}", "simulated_latency_ms": 0},
+    )
+    with pytest.raises(NodeExecutionError, match="host/scheme") as exc_info:
+        await registry.execute(
+            node=port_node,
+            state={"suffix": ":9999/hook"},
+            outgoing_edges=[],
+            predecessor_ids=[],
+            attempt=1,
+        )
+    assert exc_info.value.retryable is False
+    assert seen_methods == []
+
+    ok_node = NodeSpec(
+        id="http_ok",
+        node_type=NodeType.HTTP_TOOL,
+        label="Tool",
+        config={
+            "live_url": "https://api.example.com/ok",
+            "method": None,
+            "simulated_latency_ms": 0,
+        },
+    )
+    res = await registry.execute(
+        node=ok_node, state={}, outgoing_edges=[], predecessor_ids=[], attempt=1
+    )
+    assert res.output["status_code"] == 200
+    assert seen_methods == ["GET"]
+
+    nan_node = NodeSpec(
+        id="http_nan",
+        node_type=NodeType.HTTP_TOOL,
+        label="Tool",
+        config={"live_url": "https://api.example.com/nan", "simulated_latency_ms": 0},
+    )
+    with pytest.raises(NodeExecutionError, match="non-finite float") as exc_info:
+        await registry.execute(
+            node=nan_node, state={}, outgoing_edges=[], predecessor_ids=[], attempt=1
+        )
+    assert exc_info.value.retryable is False
