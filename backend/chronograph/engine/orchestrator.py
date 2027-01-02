@@ -272,6 +272,46 @@ class DurableOrchestrator:
         source_steps = await self._load_all_steps(session, source_run_id)
         source_step_map = {step.node_id: step for step in source_steps}
 
+        # Collect inherited RUN_FORKED state_patch payloads along source_run's lineage
+        # for nodes that are still in the replayed prefix of this fork.
+        inherited_patches: dict[str, list[dict[str, Any]]] = {}
+        active_nodes = set(ancestor_ids)
+        cur_run: WorkflowRun | None = source_run
+        visited_runs: set[str] = set()
+        while (
+            cur_run is not None
+            and cur_run.parent_run_id is not None
+            and cur_run.forked_from_node is not None
+            and cur_run.run_id not in visited_runs
+        ):
+            visited_runs.add(cur_run.run_id)
+            if cur_run.forked_from_node in active_nodes:
+                fork_evt = (
+                    await session.execute(
+                        select(ExecutionEvent)
+                        .where(
+                            ExecutionEvent.run_id == cur_run.run_id,
+                            ExecutionEvent.event_type == EventType.RUN_FORKED.value,
+                        )
+                        .order_by(ExecutionEvent.seq.asc())
+                    )
+                ).scalars().first()
+                if fork_evt is not None:
+                    fork_payload = json.loads(fork_evt.payload_json)
+                    evt_patch = fork_payload.get("state_patch")
+                    if isinstance(evt_patch, dict) and evt_patch:
+                        inherited_patches.setdefault(cur_run.forked_from_node, []).append(
+                            evt_patch
+                        )
+                active_nodes &= compiled.ancestors(cur_run.forked_from_node)
+            if not active_nodes:
+                break
+            cur_run = (
+                await session.execute(
+                    select(WorkflowRun).where(WorkflowRun.run_id == cur_run.parent_run_id)
+                )
+            ).scalar_one_or_none()
+
         # Reconstruct exact state right before from_node_id from input + topological ancestors.
         reconstructed_state: dict[str, Any] = json.loads(source_run.input_json)
         replayed_nodes: list[str] = []
@@ -282,6 +322,8 @@ class DurableOrchestrator:
         for node_id in compiled.topological_order:
             if node_id not in ancestor_ids:
                 continue
+            for anc_patch in reversed(inherited_patches.get(node_id, [])):
+                reconstructed_state = deep_merge(reconstructed_state, anc_patch)
             src_step = source_step_map.get(node_id)
             if src_step is None:
                 continue

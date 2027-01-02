@@ -154,6 +154,30 @@ async def test_time_travel_fork_preserves_bool_vs_int_state_changes(
     assert json.loads(child.state_json)["flag"] is False
 
 
+async def test_chained_fork_preserves_ancestor_state_patch(
+    db_session: AsyncSession, orchestrator: DurableOrchestrator
+) -> None:
+    gen0 = await orchestrator.start_and_run(
+        db_session,
+        "research-fanout-synthesis",
+        {"topic": "Chained Fork", "focus": "base", "segment": "enterprise"},
+    )
+    gen1 = await orchestrator.fork_run(
+        db_session,
+        source_run_id=gen0.run_id,
+        from_node_id="evidence_aggregator",
+        state_patch={"focus": "gen1-patched", "composite_evidence_score": 97.0},
+    )
+    gen2 = await orchestrator.fork_run(
+        db_session,
+        source_run_id=gen1.run_id,
+        from_node_id="executive_brief",
+    )
+    gen2_state = json.loads(gen2.state_json)
+    assert gen2_state["focus"] == "gen1-patched"
+    assert "gen1-patched" in gen2_state["executive_brief"]["headline"]
+
+
 async def test_time_travel_fork_from_root_node_replays_zero_steps(
     db_session: AsyncSession, orchestrator: DurableOrchestrator
 ) -> None:
